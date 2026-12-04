@@ -31,6 +31,7 @@ import { discoverCareerPage } from './scrapers/fingerprinter.js';
 import { resolveOffsiteAtsUrls, scanJobsForAtsCandidates } from './scrapers/autodiscover.js';
 import { parseJobAlertEmail } from './importer.js';
 import { ScrapeScheduler } from './scheduler.js';
+import { listManualChecks, markManualCheck } from './manual-checks.js';
 
 const __dirname = path.dirname(fileURLToPath(import.meta.url));
 const ROOT_DIR = path.resolve(__dirname, '..');
@@ -580,6 +581,28 @@ export function createApp({ dbPath } = {}) {
 
       if (method === 'GET' && pathname === '/api/scrape/status') {
         return sendJson(res, 200, scheduler.getStatus());
+      }
+
+      if (method === 'GET' && pathname === '/api/manual-checks') {
+        return sendJson(res, 200, { items: listManualChecks(db, { includeHidden: reqUrl.searchParams.get('all') === '1' }) });
+      }
+
+      if (method === 'POST' && pathname === '/api/manual-checks/mark') {
+        const body = await readJsonBody(req);
+        if (!body.id || typeof body.id !== 'string') return sendJson(res, 400, { error: 'id is required' });
+        const row = markManualCheck(db, body.id, { checked: body.checked !== false, hidden: body.hidden });
+        return sendJson(res, 200, { item: row });
+      }
+
+      if (method === 'GET' && pathname === '/api/alerts') {
+        return sendJson(res, 200, { minScore: Number(getSetting(db, 'notify_min_score', '80')) || 80 });
+      }
+
+      if (method === 'PUT' && pathname === '/api/alerts') {
+        const body = await readJsonBody(req);
+        const minScore = Math.max(50, Math.min(100, Math.round(Number(body.minScore) || 80)));
+        setSetting(db, 'notify_min_score', String(minScore));
+        return sendJson(res, 200, { minScore });
       }
 
       if (method === 'PUT' && pathname === '/api/scrape/schedule') {

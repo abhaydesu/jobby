@@ -16,7 +16,7 @@ const INDIA_COND_SQL = "(location_tier = 'india')";
 const ELIGIBLE_COND_SQL = "(location_tier IN ('bangalore', 'india', 'remote', 'unknown'))";
 const PRIORITY_ORDER_SQL = "CASE location_tier WHEN 'bangalore' THEN 1 WHEN 'remote' THEN 2 WHEN 'india' THEN 3 WHEN 'unknown' THEN 4 ELSE 5 END";
 // Bump whenever NLP/scoring logic changes so stored rows are re-derived on next startup.
-export const CLASSIFIER_VERSION = '2026-11-geo-v2';
+export const CLASSIFIER_VERSION = '2026-12-roles-v3';
 // Early-stage startup feeds: founders are often reachable directly and flexible on location/experience
 export const STARTUP_SOURCE_TYPES = ['yc', 'hackernews'];
 // Contentless FTS5 index: no second copy of every description. Rows are removed with the classic 'delete'
@@ -1116,6 +1116,7 @@ export function upsertJobsBatch(db, normalizedJobs, sourceId) {
   const profile = getProfile(db);
   let newCount = 0;
   let updatedCount = 0;
+  const newIds = [];
   const seenJobIds = new Set();
   const srcMeta = sourceId ? db.prepare('SELECT tier, type FROM sources WHERE id = ?').get(sourceId) : null;
 
@@ -1211,6 +1212,7 @@ export function upsertJobsBatch(db, normalizedJobs, sourceId) {
         );
         upsertJobSource.run(j.id, j.source_id, j.source_type, j.apply_url || '', now);
         fts.add(j.id);
+        newIds.push(j.id);
         newCount++;
       } else {
         if (existing.source_id && existing.source_id !== j.source_id) {
@@ -1311,7 +1313,30 @@ export function upsertJobsBatch(db, normalizedJobs, sourceId) {
     throw err;
   }
 
-  return { newCount, updatedCount };
+  return { newCount, updatedCount, newIds };
+}
+
+/**
+ * Of the given (newly inserted) job ids, the ones worth a desktop alert: active, untriaged, intern/fresher,
+ * tech, reachable from India, and scoring at least `minScore`. Best first.
+ */
+export function getAlertableJobs(db, ids = [], minScore = 80) {
+  if (!ids.length) return [];
+  const out = [];
+  for (let i = 0; i < ids.length; i += 500) {
+    const chunk = ids.slice(i, i + 500);
+    out.push(
+      ...db
+        .prepare(`
+          SELECT id, title, company, location, match_score, apply_url FROM jobs
+          WHERE id IN (${chunk.map(() => '?').join(',')})
+            AND is_active = 1 AND status = 'new' AND seniority IN ('intern', 'junior')
+            AND ${ROLE_CATEGORY_SQL} NOT IN ('non_tech', 'other') AND ${ELIGIBLE_COND_SQL} AND match_score >= ?
+        `)
+        .all(...chunk, minScore)
+    );
+  }
+  return out.sort((a, b) => b.match_score - a.match_score);
 }
 
 function buildFtsQuery(rawQuery) {
@@ -1407,7 +1432,8 @@ export function queryJobs(db, params = {}) {
   const roleExpr = aliasJobsSql(ROLE_CATEGORY_SQL);
   const effectiveRoleCategory = roleCategory || 'tech';
   if (effectiveRoleCategory === 'tech') {
-    where.push(`${roleExpr} != 'non_tech'`);
+    // 'other' = couldn't tell it's a tech role (ops, admin, vague titles with no stack); "All Functions" still shows them
+    where.push(`${roleExpr} NOT IN ('non_tech', 'other')`);
   } else if (effectiveRoleCategory !== 'all') {
     const cats = String(effectiveRoleCategory)
       .split(',')
@@ -1584,7 +1610,7 @@ export function queryJobs(db, params = {}) {
 
   // Dashboard global stats (scoped to Intern & Fresher eligible tech roles + total DB count)
   const dayAgo = new Date(Date.now() - 24 * 60 * 60 * 1000).toISOString();
-  const techGuard = `${effectiveRoleCategory === 'all' ? '' : `AND ${ROLE_CATEGORY_SQL} != 'non_tech'`} AND ${ELIGIBLE_COND_SQL}`;
+  const techGuard = `${effectiveRoleCategory === 'all' ? '' : `AND ${ROLE_CATEGORY_SQL} NOT IN ('non_tech', 'other')`} AND ${ELIGIBLE_COND_SQL}`;
   const stats = db
     .prepare(`
       SELECT

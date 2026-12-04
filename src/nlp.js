@@ -553,17 +553,29 @@ export function classifyLocationTier(location = '', workMode = '', text = '') {
 /** Tiers a candidate based in India can realistically apply to. */
 export const ELIGIBLE_LOCATION_TIERS = ['bangalore', 'india', 'remote', 'unknown'];
 
+const TECH_STACK_TERM_RX =
+  /\b(javascript|typescript|python|java|react(?:\.?js)?|node\.?js|angular|vue|django|flask|fastapi|spring\s*boot|sql|mysql|postgres(?:ql)?|mongodb|redis|aws|azure|gcp|docker|kubernetes|git|rest(?:ful)?\s+apis?|graphql|html|css|c\+\+|golang|rust|kotlin|swift|flutter|linux|machine\s+learning|data\s+structures|algorithms|microservices|ci\/cd)\b/gi;
+
 export function classifyRoleCategory(title = '', department = '', text = '') {
   const titleStr = String(title || '').trim();
   const deptStr = String(department || '').trim();
   const titleAndDept = `${titleStr} ${deptStr}`;
 
-  const hasExplicitEngTitle = /\b(software|full[- ]?stack|front[- ]?end|back[- ]?end|\bsde\b|\bswe\b|\bmts\b|member\s+of\s+technical\s+staff|devops|\bsre\b|site\s+reliability|cloud\s+engineer|security\s+engineer|data\s+engineer|data\s+scientist|machine\s+learning|ml\s+engineer|ai\s+engineer|research\s+engineer|research\s+scientist|solutions?\s+engineer|sales\s+engineer|forward\s+deployed|customer\s+(?:experience|solutions)\s+engineer|design\s+engineer|product\s+manager|\bapm\b|product\s+designer|ui\/ux|ux\s+designer|qa\s+engineer|\bsdet\b|embedded|firmware|developer|programmer|architect)\b/i.test(titleStr);
+  // "Course Developer", "Business Developer" etc. aren't engineering jobs; don't let "developer" vouch for them
+  const engTitleStr = titleStr.replace(/\b(?:course|content|curriculum|instructional|business)\s+developer\b/gi, ' ');
+  const hasExplicitEngTitle = /\b(software|full[- ]?stack|front[- ]?end|back[- ]?end|\bsde\b|\bswe\b|\bmts\b|member\s+of\s+technical\s+staff|devops|\bsre\b|site\s+reliability|cloud\s+engineer|security\s+engineer|data\s+engineer|data\s+scientist|machine\s+learning|ml\s+engineer|ai\s+engineer|research\s+engineer|research\s+scientist|solutions?\s+engineer|sales\s+engineer|forward\s+deployed|customer\s+(?:experience|solutions)\s+engineer|design\s+engineer|product\s+manager|\bapm\b|product\s+designer|ui\/ux|ux\s+designer|qa\s+engineer|\bsdet\b|embedded|firmware|developer|programmer|architect)\b/i.test(engTitleStr);
 
   // Explicit non-technical roles checked FIRST unless the title also explicitly names an engineering/product track
-  const nonTechTitleRx = /\b(payroll|accountant|accounts\s+(?:receivable|payable)|accounting|bookkeep(?:er|ing)|tax\b|auditor?|audit\b|paralegal|legal\s+counsel|general\s+counsel|human\s+resources|\bhr\b|hr\/ta|hr-manager|recruiter|recruiting|talent\s+acquisition|account\s+executive|account\s+manager|sales\s+(?:rep|representative|development|executive|associate|intern|talent)|business\s+development|\bbdr\b|\bsdr\b|customer\s+(?:support|service|success|care)|risk\s+operations|fraud\s+operations|verifications?\s+operations|product\s+support\s+operations|benefits\s+operations|receptionist|office\s+assistant|copywriter|content\s+(?:creator|moderator|reviewer|writer)|social\s+media|public\s+relations|real\s+estate|clinical|nurs(?:e|ing)|underwriter|go-to-market|programmatic\s+advertising|investment\s+&\s+strategy|wealth|finance\s+manager|vertrieb|finanz(?:buchhaltung)?|kaufmännisch|personal(?:entwicklung|beratung)|einkauf|buchhaltung|industrial\s+trainee)\b/i;
+  const nonTechTitleRx = /\b(payroll|accountant|accounts\s+(?:receivable|payable)|accounting|bookkeep(?:er|ing)|tax\b|auditor?|audit\b|paralegal|legal\s+counsel|general\s+counsel|human\s+resources|\bhr\b|hr\/ta|hr-manager|recruiter|recruiting|talent\s+acquisition|account\s+executive|account\s+manager|sales\s+(?:rep|representative|development|executive|associate|intern|talent)|business\s+development|\bbdr\b|\bsdr\b|customer\s+(?:support|service|success|care)|risk\s+operations|fraud\s+operations|verifications?\s+operations|product\s+support\s+operations|benefits\s+operations|receptionist|office\s+assistant|copywriter|content\s+(?:creator|moderator|reviewer|writer)|social\s+media|public\s+relations|real\s+estate|clinical|nurs(?:e|ing)|underwriter|go-to-market|programmatic\s+advertising|investment\s+&\s+strategy|wealth|finance\s+manager|vertrieb|finanz(?:buchhaltung)?|kaufmännisch|personal(?:entwicklung|beratung)|einkauf|buchhaltung|industrial\s+trainee|(?:digital\s+|performance\s+|growth\s+|product\s+)?marketing|\bseo\b|search\s+engine\s+optimi[sz]ation|graphic\s+design(?:er|ing)?|animat(?:or|ion)|3d\s+(?:artist|modell?er)|game\s+(?:artist|designer)|video\s+(?:editor|editing|production)|gameplay|back\s+office|computer\s+operator|data\s+entry|lab\s+assistant|help\s*desk|service\s+desk|desktop\s+support|(?:it|technical|tech)\s+support|technical\s+doubt|telecall(?:er|ing)|tele-?sales|teach(?:er|ing)|tutor|faculty|trainer|instructor|subject\s+matter\s+expert|\brater\b|annotation|data\s+collection|photo\s+collection|management\s+trainee|banking|founder(?:'?s)?\s+office|executive\s+assistant|growth\s+hackers?|affiliates?|appointment\s+setter|e-?commerce|student\s+success|laws?\b|(?:course|content|curriculum|instructional)\s+developer)\b/i;
 
   if (!hasExplicitEngTitle && nonTechTitleRx.test(titleStr)) {
+    return 'non_tech';
+  }
+
+  // Engineering outside software (mechanical/civil/electrical drafting, CAD, plant roles)
+  const coreEngRx = /\b(mechanical|civil|electrical|chemical|process\s+engineering|structural|piping|hvac|production\s+engineer|manufacturing|automobile|\bmep\b|\bbim\b|autocad|solidworks|catia|revit|cnc|nc\s+programmer|photonics|instrumentation|site\s+engineer|quality\s+check)\b/i;
+  const softwareMarkerRx = /\b(software|developer|development|programming|coding|full[- ]?stack|front[- ]?end|back[- ]?end|web|app|data|ai|ml|cloud|devops|embedded|firmware|sde|swe|it|iiot|iot|automation|cyber|python|java|qa|testing|controls?\s+software)\b/i;
+  if (coreEngRx.test(titleStr) && !softwareMarkerRx.test(titleStr)) {
     return 'non_tech';
   }
 
@@ -580,7 +592,7 @@ export function classifyRoleCategory(title = '', department = '', text = '') {
     return 'ai_data';
   }
 
-  if (/\b(devops|\bsre\b|site\s+reliability|infrastructure\s+engineer|platform\s+engineer|cloud\s+(?:engineer|architect)|security\s+engineer|appsec|infosec|cybersecurity|network\s+engineer|release\s+engineer|build\s+engineer|devsecops)\b/i.test(titleStr)) {
+  if (/\b(devops|\bsre\b|site\s+reliability|infrastructure\s+engineer|platform\s+engineer|cloud\s+(?:engineer|architect)|security\s+engineer|appsec|infosec|cybersecurity|network\s+engineer|release\s+engineer|build\s+engineer|devsecops|cyber\s*security|ethical\s+hacking|penetration\s+test(?:er|ing)|soc\s+analyst)\b/i.test(titleStr)) {
     return 'devops_sec';
   }
 
@@ -588,7 +600,14 @@ export function classifyRoleCategory(title = '', department = '', text = '') {
     return 'swe';
   }
 
-  if (/\b(product\s+manager|\bapm\b|associate\s+product|technical\s+program\s+manager|program\s+manager|product\s+designer|ui\/ux|ux\s+designer|ui\s+designer|ux\s+researcher|design\s+engineer|solutions?\s+engineer|sales\s+engineer|forward\s+deployed|customer\s+(?:experience|solutions)\s+engineer|devrel|developer\s+(?:advocate|relations))\b/i.test(titleStr)) {
+  // Internshala-style titles name the work, not the job: "Python Development Intern", "Manual Testing Intern"
+  if (/\b((?:web|app|mobile|android|ios|python|java|javascript|typescript|node(?:\.?js)?|react(?:\.?js)?|angular|vue(?:\.?js)?|php|net|asp\.net|dot\s*net|wordpress|shopify|flutter|blockchain|game|software|full[- ]?stack|front[- ]?end|back[- ]?end|mern|mean|django|golang|go|rust|c\+\+|c#|unity|kotlin|swift|website|backend|frontend)\s+(?:app\s+|application\s+)?development|(?:manual|automation|software|app|mobile\s+app|qa|game|unity|product|api)\s+testing|tester|testing\s+intern|quality\s+analyst|\bqa\b|information\s+technology|\bit\s+(?:intern|trainee)|internet\s+of\s+things|\biot\b|robotics|technical\s+intern|tech\s+intern|engineering\s+intern|product\s+development|programming|coding|(?:it|application|agile|app)\s+dev(?:elopment)?|quality\s+assurance\s+(?:intern|engineer|analyst|trainee)|web(?:site)?\s+design(?:er|ing))\b/i.test(titleStr) ||
+    // A language or framework in the title: "Intern - Java", "PHP", "Technical Specialist - Python, Oracle PL/SQL"
+    /(?:^|[^a-z])(java|python|php|javascript|typescript|golang|kotlin|react(?:\.?js)?|node\.?js|angular|\.net|dotnet|c\+\+|c#|ruby|rails|django|flutter|pl\/sql)(?![a-z])/i.test(titleStr)) {
+    return 'swe';
+  }
+
+  if (/\b(product\s+manage(?:r|ment)|product\s+analyst|\bapm\b|associate\s+product|technical\s+program\s+manager|program\s+manager|product\s+designer|ui\/ux|ux\s+designer|ui\s+designer|ux\s+researcher|design\s+engineer|solutions?\s+engineer|sales\s+engineer|forward\s+deployed|customer\s+(?:experience|solutions)\s+engineer|devrel|developer\s+(?:advocate|relations))\b/i.test(titleStr)) {
     return 'product_design';
   }
 
@@ -598,6 +617,23 @@ export function classifyRoleCategory(title = '', department = '', text = '') {
   }
   if (/\b(software\s+engineering|full[- ]?stack\s+development|backend\s+services)\b/i.test(String(text || '').slice(0, 600)) && !nonTechTitleRx.test(titleStr)) {
     return 'swe';
+  }
+  // Vague titles ("Trainee", "Technical Specialist", "Apprentice"): count the programming stack the posting asks for
+  const stack = new Set(
+    (String(text || '').slice(0, 4000).match(TECH_STACK_TERM_RX) || []).map((t) => t.toLowerCase().replace(/[\s.-]/g, ''))
+  );
+  const textLen = String(text || '').trim().length;
+  // Instahyre/LinkedIn often give only a short skill list, so two stack terms in a short text are enough
+  if (stack.size >= 4 || (stack.size >= 2 && textLen < 400)) {
+    return 'swe';
+  }
+  // Bare early-career titles ("Grad Intern", "Intern II", "Research PhD Intern"): too useful to hide when nothing says non-tech
+  const generic = !titleStr
+    .replace(/\b(intern(?:ship)?s?|grad(?:uate)?s?|new|trainee|apprentices?|programm?e?|early|career|entry|level|fresher|external|summer|winter|fall|spring|bachelor'?s|master'?s|phd|or|roles?|i{1,3}|\d+|ind|research|students?|campus|hire|no|work|experience|-)\b/gi, ' ')
+    .replace(/[^a-z]+/gi, '');
+  if (generic) {
+    if (/research/i.test(titleStr) && /\b(machine\s+learning|deep\s+learning|\bai\b|\bml\b|llms?)\b/i.test(text)) return 'ai_data';
+    if (stack.size >= 1 || textLen < 400) return 'swe';
   }
 
   return 'other';

@@ -17,11 +17,14 @@ import {
   classifyRoleCategory,
 } from '../src/nlp.js';
 import { scoreJobAgainstProfile, parseResumeText } from '../src/matcher.js';
-import { initDb, getProfile, updateProfile, upsertJobsBatch, queryJobs, deleteJobsFtsWhere, buildConfigForAts, pruneDatabase, maybePruneDatabase, compactDatabaseOnce, recordSourceHealth, getSourcesHealth, getSourceCandidates, expireStaleJobs } from '../src/db.js';
+import { initDb, getProfile, updateProfile, upsertJobsBatch, queryJobs, deleteJobsFtsWhere, buildConfigForAts, pruneDatabase, maybePruneDatabase, compactDatabaseOnce, getAlertableJobs, recordSourceHealth, getSourcesHealth, getSourceCandidates, expireStaleJobs } from '../src/db.js';
 import { normalizeJobPayload, fetchWithHardening, computeDedupeHash, normalizeCityAliases, canonicalizeApplyUrl } from '../src/scrapers/normalize.js';
 import { detectAtsFromText, detectAllAtsFromText, extractJsonLdJobPostings } from '../src/scrapers/fingerprinter.js';
 import { resolveOffsiteAtsUrls, scanJobsForAtsCandidates, verifyPendingCandidates } from '../src/scrapers/autodiscover.js';
 import { parseJobAlertEmail } from '../src/importer.js';
+import { listManualChecks, markManualCheck, sourceCareersUrl } from '../src/manual-checks.js';
+import { ScrapeScheduler } from '../src/scheduler.js';
+import { parseHnPost, extractHnRoles } from '../src/scrapers/aggregators.js';
 import {
   extractKekaPortalId,
   parseKekaJobs,
@@ -1498,4 +1501,135 @@ test('Search index: legacy content-ful jobs_fts is rebuilt contentless with ever
   assert.equal(queryJobs(db2, { q: 'axum', seniority: 'all', roleCategory: 'all' }).jobs.length, 1);
   db2.close();
   fs.rmSync(tmp, { recursive: true, force: true });
+});
+
+test('Check manually: curated sites + failing sources + unreadable discovered portals; checked/hidden state persists', () => {
+  const db = initDb(':memory:');
+  db.prepare("INSERT INTO sources (id, name, type, tier, config) VALUES ('keka-broken', 'BrokenCo', 'keka', 1, ?)").run(JSON.stringify({ slug: 'brokenco' }));
+  for (let i = 0; i < 3; i++) recordSourceHealth(db, { sourceId: 'keka-broken', ok: false, error: 'HTTP 500 from upstream' });
+  db.prepare("INSERT INTO source_candidates (id, name, type, board_token, url, created_at) VALUES ('darwinbox-scripbox', 'Scripbox', 'darwinbox', 'scripbox', '', ?)").run(new Date().toISOString());
+
+  let items = listManualChecks(db);
+  const ids = items.map((i) => i.id);
+  assert.ok(ids.includes('naukri') && ids.includes('microsoft') && ids.includes('xai'));
+  const broken = items.find((i) => i.id === 'source:keka-broken');
+  assert.equal(broken.url, 'https://brokenco.keka.com/careers/');
+  assert.equal(broken.group, 'broken');
+  assert.match(broken.why, /3 runs/);
+  assert.equal(items.find((i) => i.id === 'candidate:darwinbox-scripbox').url, 'https://scripbox.darwinbox.in/ms/candidatev2/main/careers/allJobs');
+  assert.equal(items.find((i) => i.id === 'naukri').checkedAt, null);
+
+  markManualCheck(db, 'naukri');
+  markManualCheck(db, 'hirist', { checked: false, hidden: true });
+  items = listManualChecks(db);
+  assert.ok(items.find((i) => i.id === 'naukri').checkedAt);
+  assert.ok(!items.some((i) => i.id === 'hirist'), 'hidden entries are left out');
+  assert.ok(listManualChecks(db, { includeHidden: true }).some((i) => i.id === 'hirist'));
+  // Hiding doesn't wipe an earlier check, and checking doesn't unhide
+  markManualCheck(db, 'naukri', { checked: false, hidden: true });
+  assert.ok(listManualChecks(db, { includeHidden: true }).find((i) => i.id === 'naukri').checkedAt);
+
+  assert.equal(sourceCareersUrl('workday', { tenant: 'browserstack', wdNum: 3, site: 'External' }), 'https://browserstack.wd3.myworkdayjobs.com/External');
+  assert.equal(sourceCareersUrl('zohorecruit', { host: 'careers.zohocorp.com' }), 'https://careers.zohocorp.com/jobs/Careers');
+  db.close();
+});
+
+test('Alerts: only new, India-reachable intern/fresher tech roles above the threshold; never on a source\'s first scrape', async () => {
+  const db = initDb(':memory:');
+  const mk = (id, title, location, desc = 'React, Node.js, TypeScript, Python, AWS') =>
+    normalizeJobPayload({
+      sourceId: 'gh-alert', sourceType: 'greenhouse', externalId: id, title, company: 'AlertCorp', location,
+      descriptionHtml: `<p>${desc}. 0-1 years of experience.</p>`, applyUrl: `https://boards.greenhouse.io/alertcorp/jobs/${id}`,
+    });
+  const { newIds } = upsertJobsBatch(db, [
+    mk('1', 'Software Engineer Intern', 'Bengaluru, India'),
+    mk('2', 'Software Engineer Intern', 'Berlin, Germany'),
+    mk('3', 'Senior Staff Engineer', 'Bengaluru, India', '10+ years of experience'),
+    mk('4', 'Sales Intern', 'Bengaluru, India', 'Cold calling and lead generation'),
+  ], 'gh-alert');
+  assert.equal(newIds.length, 4);
+  const hits = getAlertableJobs(db, newIds, 0);
+  assert.deepEqual(hits.map((h) => h.title), ['Software Engineer Intern']);
+  assert.equal(getAlertableJobs(db, newIds, 101).length, 0, 'threshold applies');
+
+  // Scheduler: emits jobs:high_match for a source with a baseline, stays quiet on its first scrape
+  db.prepare("INSERT OR REPLACE INTO settings (key, value) VALUES ('notify_min_score', '1')").run();
+  const sched = new ScrapeScheduler(db);
+  const events = [];
+  sched.on('event', (e) => events.push(e));
+  const idx = await import('../src/scrapers/index.js');
+  let n = 10;
+  const fake = async () => { n += 1; return [mk(String(n), `Backend Engineer Intern ${n}`, 'Bengaluru, India')]; };
+  const orig = idx.ADAPTER_MAP?.greenhouse;
+  assert.ok(orig, 'ADAPTER_MAP is exported for tests');
+  idx.ADAPTER_MAP.greenhouse = fake;
+  try {
+    db.prepare("INSERT INTO sources (id, name, type, tier, config) VALUES ('gh-alert', 'AlertCorp', 'greenhouse', 1, ?)").run(JSON.stringify({ slug: 'alertcorp' }));
+    const row = () => db.prepare("SELECT * FROM sources WHERE id = 'gh-alert'").get();
+    await sched._executeRun([row()], 'test');
+    assert.equal(events.filter((e) => e.type === 'jobs:high_match').length, 0, 'first scrape: no alert');
+    await sched._executeRun([row()], 'test');
+    const alerts = events.filter((e) => e.type === 'jobs:high_match');
+    assert.equal(alerts.length, 1);
+    assert.match(alerts[0].data.jobs[0].title, /^Backend Engineer Intern \d+$/);
+    const done = events.filter((e) => e.type === 'scrape:source_done');
+    assert.ok(done.every((e) => !('newIds' in e.data.result)), 'new ids are not sent over SSE');
+  } finally {
+    idx.ADAPTER_MAP.greenhouse = orig;
+  }
+  db.close();
+});
+
+test('Role categories: Internshala/Instahyre-style titles land in the right bucket', () => {
+  const cat = (t, text = '') => classifyRoleCategory(t, '', text);
+  for (const t of ['Python Development Intern', 'Web Development Intern', '.NET Development Intern', 'Manual Testing Intern', 'Intern - Java', 'PHP', 'Apprentice IT Development Program'])
+    assert.equal(cat(t), 'swe', t);
+  assert.equal(cat('Cyber Security Intern'), 'devops_sec');
+  assert.equal(cat('Product Management Intern'), 'product_design');
+  for (const t of ['Digital Marketing Executive', 'Electrical BIM Modeller (AutoCAD)', 'Mechanical Design Engineer', 'Search Engine Optimization (SEO) Intern', 'Course Developer(Wordpress 7.1) Intern', 'IT Help Desk Executive', 'Data Science Tutor', 'Quality Assurance Rater - Hindi Speakers Intern', 'Back Office Executive (WFH/Part Time Job)'])
+    assert.equal(cat(t), 'non_tech', t);
+  // Explicit engineering titles still win over a non-tech word
+  assert.equal(cat('Teaching & Software Engineering Intern'), 'swe');
+  assert.equal(cat('Embedded Firmware Engineer (Electrical)'), 'swe');
+  // Vague titles: decided by the stack the posting asks for
+  assert.equal(cat('Trainee', 'Skills: JavaScript, algorithms'), 'swe');
+  assert.equal(cat('Executive Dispatch', 'Coordinate daily dispatch of goods across warehouses and handle vendor calls.'.repeat(8)), 'other');
+  assert.equal(cat('Intern II', ''), 'swe');
+
+  // The default "Tech & Product" feed hides 'other'; "All Functions" shows it
+  const db = initDb(':memory:');
+  const mk = (id, title, desc) =>
+    normalizeJobPayload({ sourceId: 'is', sourceType: 'internshala', externalId: id, title, company: 'Co', location: 'Bengaluru', descriptionHtml: `<p>${desc}</p>`, applyUrl: `https://x.test/${id}` });
+  upsertJobsBatch(db, [mk('1', 'Executive Dispatch', 'Coordinate daily dispatch of goods across warehouses and handle vendor calls. '.repeat(8)), mk('2', 'Python Development Intern', 'Build APIs in Python and SQL.')], 'is');
+  const titles = (roleCategory) => queryJobs(db, { roleCategory, seniority: 'all', limit: 10 }).jobs.map((j) => j.title).sort();
+  assert.deepEqual(titles('tech'), ['Python Development Intern']);
+  assert.deepEqual(titles('all'), ['Executive Dispatch', 'Python Development Intern']);
+  db.close();
+});
+
+test('HN Who is hiring: header in <p>, roles named in the body, non-posts skipped', () => {
+  const post = (text, author = 'someone') => parseHnPost({ id: 1, author, text });
+  // Header ends at <p>; the description must not leak into location or title
+  let p = post('Checkly | <a href="https:&#x2F;&#x2F;www.checklyhq.com">https:&#x2F;&#x2F;www.checklyhq.com</a> | REMOTE | Full-time<p>We build monitoring for developers.<p>Open roles:<p>- Senior Product Engineer (Incident Response) - remote<p>- Software Engineer Intern - remote India');
+  assert.equal(p.company, 'Checkly');
+  assert.equal(p.location, 'REMOTE');
+  assert.equal(p.title, 'Software Engineer Intern, Senior Product Engineer', 'entry-level roles listed first');
+  // Vague header role → roles from the body
+  p = post('Acme | NYC | Multiple roles<p>We&#x27;re hiring across: Staff Software Engineer, Forward Deployed Engineer.');
+  assert.equal(p.title, 'Staff Software Engineer, Forward Deployed Engineer');
+  // "City, Country" without a known city name is still a location
+  assert.equal(post('46elks | Linux coder&#x2F;sysadmin | ONSITE | Uppsala, Sweden<p>We build APIs.').location, 'ONSITE • Uppsala, Sweden');
+  // Role first, pipe header in the second paragraph
+  p = post('Technical Sales Manager<p>Klara Systems | https://klarasystems.com | Remote (EST) | Full-time<p>We do FreeBSD.');
+  assert.deepEqual([p.title, p.company, p.location], ['Technical Sales Manager', 'Klara Systems', 'Remote (EST)']);
+  // Dash-separated header
+  p = post('Runway – Remote (see below) – Full-time – https://runway.com/<p>Roles: Research Engineer');
+  assert.equal(p.company, 'Runway');
+  // Nothing names a role → neutral title, not a claim that it's engineering
+  assert.equal(post('Baton | San Francisco, CA | Full-Time<p>We ship logistics software.').title, 'Open roles (see post)');
+  // Not job posts
+  assert.equal(post('Hi all: sorry this didn&#x27;t hit the frontpage on the usual day.', 'dang'), null);
+  assert.equal(post('I am website developer , pls hire me, pls check my website'), null);
+  assert.equal(post('Interesting to see that two-thirds of the companies have some AI angle'), null);
+  assert.deepEqual(extractHnRoles('We are hiring a Senior Backend Engineer and two Junior Developers. NYC. Engineers welcome.'), ['Junior Developer', 'Senior Backend Engineer']);
 });

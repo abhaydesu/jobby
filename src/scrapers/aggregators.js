@@ -295,6 +295,139 @@ export function extractHnContacts(comment = {}, plain = '') {
   return contacts;
 }
 
+// A role phrase as posts write it: a few capitalised words ending in a role noun ("Senior Backend Engineer")
+const HN_ROLE_PHRASE_RX =
+  /(?:^|[^A-Za-z])((?:(?:Head of|VP of|Sr\.|Jr\.|[A-Z][A-Za-z0-9+#/&'-]*(?:\.[A-Za-z0-9]+)*|AI|ML|of|and|&)\s+){0,4}(?:Engineer|Developer|Scientist|Designer|Architect|Researcher|Programmer|SRE|Intern|Analyst|Strategist|Engineering Manager|Product Manager|PM)s?)(?![A-Za-z])/g;
+const HN_ROLE_STOPWORDS_RX = /^(?:(?:the|our|we|we're|a|an|for|hiring|across|seeking|looking|join|as|and|of|&|at|all|current|other|great|top|best|former|ex|experienced|several|multiple|two|three)\s+)+/i;
+const HN_ENTRY_RX = /\b(intern(ship)?s?|junior|jr\.?|new\s+grad(uate)?s?|graduate|entry[- ]level|early[- ]career|apprentice)\b/i;
+const HN_HIRING_SIGNAL_RX = /\b(we(?:'|’)?re\s+hiring|is\s+hiring|are\s+hiring|hiring\s+(?:for|across|a|an|senior|engineers?)|looking\s+for\s+(?:a|an|engineers?|developers?|senior|talented|someone)|open\s+roles?|openings?|positions?|apply\b|join\s+(?:us|our))/i;
+const HN_NOT_A_POST_RX = /\b(hire\s+me|my\s+(?:resume|cv|portfolio)|i(?:'|’)?m\s+(?:looking|available)\s+for\s+(?:a\s+)?(?:job|work|role)|seeking\s+(?:a\s+)?(?:job|employment))\b/i;
+
+function hnParagraphs(html = '') {
+  return String(html)
+    .split(/<p>|\n/i)
+    .map((p) => stripHtmlToText(p).replace(/\s+/g, ' ').trim())
+    .filter(Boolean);
+}
+
+/** Role titles named in a post, entry-level ones first; e.g. ["Software Engineer Intern", "Backend Engineer"]. */
+export function extractHnRoles(text = '') {
+  const seen = new Map();
+  for (const m of String(text).matchAll(HN_ROLE_PHRASE_RX)) {
+    let role = m[1].replace(HN_ROLE_STOPWORDS_RX, '').replace(/^(?:of|and|&)\s+/i, '').trim();
+    if (!/^[A-Z]/.test(role) || role.split(/\s+/).length < 2 && !/^(SRE|Intern|Engineers?|Developers?)$/.test(role)) continue;
+    if (/^(?:Engineers?|Developers?|Designers?|Interns?)$/.test(role)) continue; // bare noun says nothing
+    role = role.replace(/s$/, (x) => (/(?:Engineers|Developers|Scientists|Designers|Architects|Researchers|Interns|Analysts|Managers|PMs)$/.test(role) ? '' : x));
+    const key = role.toLowerCase();
+    if (!seen.has(key)) seen.set(key, role);
+  }
+  // Lower-case mentions as a fallback: "we're looking for product engineers"
+  if (!seen.size) {
+    const m = String(text).match(/\b(?:looking\s+for|hiring)\s+(?:a\s+|an\s+|two\s+|several\s+)?((?:[a-z][a-z/+-]*\s+){0,2}(?:engineers?|developers?|scientists?|designers?|interns?))\b/i);
+    const phrase = m ? m[1].replace(/^(?:(?:talented|skilled|experienced|great|strong|passionate|exceptional|motivated|smart|more|other)\s+)+/i, '') : '';
+    if (phrase.split(/\s+/).length >= 2) {
+      const role = phrase.replace(/s$/i, '').replace(/\b[a-z]/g, (c) => c.toUpperCase());
+      seen.set(role.toLowerCase(), role);
+    }
+  }
+  const roles = [...seen.values()];
+  return [...roles.filter((r) => HN_ENTRY_RX.test(r)), ...roles.filter((r) => !HN_ENTRY_RX.test(r))];
+}
+
+function hnRoleTitle(roles) {
+  if (!roles.length) return '';
+  const shown = roles.slice(0, 3).join(', ');
+  return roles.length > 3 ? `${shown} +${roles.length - 3} more` : shown;
+}
+
+function hnCleanCompany(raw = '') {
+  let c = String(raw).replace(/\(\s*https?:\/\/[^)]*\)/gi, '').replace(/^[*\s]+|[*\s]+$/g, '').trim();
+  const url = c.match(/^(?:https?:\/\/)?(?:www\.)?([a-z0-9-]+(?:\.[a-z0-9-]+)+)\/?$/i);
+  if (url) c = url[1];
+  return c.length >= 2 && c.length <= 60 ? c : '';
+}
+
+/**
+ * Parse one top-level "Who is hiring" comment. Returns null for comments that aren't job posts
+ * (moderator notes, job seekers, thread commentary).
+ */
+export function parseHnPost(comment) {
+  const paras = hnParagraphs(comment.text);
+  if (!paras.length) return null;
+  let header = paras[0];
+  let leadRole = '';
+  // "Role<p>Company | Website | Location" — the pipe header sits in the second paragraph
+  if (!header.includes('|') && header.length <= 60 && (paras[1] || '').split('|').length >= 3) {
+    leadRole = header;
+    header = paras[1];
+  }
+  const plain = paras.join('\n');
+  if (HN_NOT_A_POST_RX.test(plain.slice(0, 400))) return null;
+
+  // Standard format: Company | Role | Location | ... ; some posts use dashes instead of pipes
+  let parts = header.split('|').map((p) => p.trim()).filter(Boolean);
+  if (parts.length < 2) {
+    const dashed = header.split(/\s+(?:--|[–—-])\s+/).map((p) => p.trim()).filter(Boolean);
+    if (dashed.length >= 2 && dashed[0].length <= 40) parts = dashed;
+  }
+  const hasHeader = parts.length >= 2;
+  const bodyRoles = extractHnRoles(plain);
+  // No "Company | Role" header: keep it only if it reads like a job post (says it's hiring, or opens with a link and names a role)
+  const opensWithLink = /^(?:https?:\/\/|www\.)\S+$/i.test(header);
+  if (opensWithLink && (paras[1] || '').length <= 80 && HN_ROLE_RX.test(paras[1] || '')) leadRole = paras[1];
+  if (!hasHeader && !HN_HIRING_SIGNAL_RX.test(plain) && !(opensWithLink && (leadRole || bodyRoles.length))) return null;
+
+  let company = hasHeader || opensWithLink ? hnCleanCompany(parts[0] || header) : '';
+  if (!company) {
+    const m =
+      header.match(/^\W*(?!(?:we|i|you)\b)([A-Z][\w&.' -]{1,40}?)\s+(?:is|are)\s+hiring/i) ||
+      header.match(/\bhiring\b[^.]{0,40}?\bat\s+([A-Z][\w&.'-]{1,30})/);
+    if (m) company = m[1].trim();
+  }
+  if (!company) company = `HN Startup (${comment.author || 'Anon'})`;
+
+  const fields = parts.slice(1).filter((p) => p.length <= 100 && !/^(https?:\/\/|www\.)/i.test(p));
+  const isEmploymentType = (p) => /^(full[- ]?time|part[- ]?time|contract|intern(ship)?s?)\b[^|]{0,25}$/i.test(p) && !/developer|engineer/i.test(p);
+  const headerRole = leadRole || fields.find((p) => HN_ROLE_RX.test(p) && !isEmploymentType(p)) || '';
+  // Header role wins unless it's vague ("Multiple roles", "Full time + Internships"); then name the roles from the body
+  const vagueHeaderRole =
+    !headerRole ||
+    (!extractHnRoles(headerRole).length && /\b(roles|positions|openings|internships?|co-ops)\b/i.test(headerRole));
+  // Last resort: a header field that isn't a location, pay or employment type ("CTO / Technical Co-Founder")
+  const otherField = fields.find(
+    (p) =>
+      p.length <= 60 &&
+      !HN_LOCATION_HINT_RX.test(p) &&
+      !isEmploymentType(p) &&
+      !/[$€£₹]\s*\d|\d\s*k\b|equity|citizenship|clearance|visa|required|\.(com|io|ai|dev|co|org|net)\b/i.test(p) &&
+      !/\b(building|we|our)\b/i.test(p)
+  );
+  const title =
+    (!vagueHeaderRole && headerRole) || hnRoleTitle(bodyRoles) || headerRole || otherField || 'Open roles (see post)';
+
+  const locationParts = parts
+    .slice(1)
+    .filter((p) => p.length <= 100 && !/^https?:\/\//i.test(p) && !/[$€£₹]\s*\d/.test(p) && p !== headerRole)
+    .filter(
+      (p) =>
+        (HN_LOCATION_HINT_RX.test(p) || /^[A-Z][A-Za-z .'-]{1,30},\s*[A-Z][A-Za-z .'-]{1,30}$/.test(p)) &&
+        !HN_NOT_LOCATION_RX.test(p)
+    )
+    .map((p) => p.split(/\.\s+/)[0].slice(0, 60).trim())
+    .filter(Boolean);
+  let rawLoc = locationParts.join(' • ');
+  if (!rawLoc) {
+    const m = plain.match(/\b(?:location|based\s+in|located\s+in)\s*[:\-–]\s*([^\n.;|]{2,60})/i);
+    if (m) rawLoc = m[1].trim();
+  }
+  if (!rawLoc) rawLoc = /\bremote\b/i.test(header) ? 'Remote' : 'Unspecified';
+  const location = rawLoc.length > 75 ? `${rawLoc.slice(0, 72)}...` : rawLoc;
+
+  const urlMatch = comment.text.match(/href="([^"]+)"/i);
+  const applyUrl = urlMatch ? decodeHtmlEntities(urlMatch[1]) : `https://news.ycombinator.com/item?id=${comment.id}`;
+  return { title: title.slice(0, 140), company, location, explicitRemote: /\bremote\b/i.test(header), applyUrl, plain };
+}
+
 export async function scrapeHackerNewsWhoIsHiring(source) {
   const opts = aggOpts(source);
   const searchData = await fetchJson(
@@ -316,46 +449,22 @@ export async function scrapeHackerNewsWhoIsHiring(source) {
   // Read the whole thread (typically 400–600 top-level posts), not just the first page
   for (const comment of children) {
     if (!comment?.text) continue;
-    const plain = stripHtmlToText(comment.text);
-    const firstLine = plain.split('\n').find((l) => l.trim().length > 4) || '';
-    if (!firstLine) continue;
-
-    // Standard HN format: Company | Role | Location | Salary | URL
-    const parts = firstLine.split('|').map((p) => p.trim()).filter(Boolean);
-    const company = parts[0] && parts[0].length <= 60 ? parts[0] : `HN Startup (${comment.author || 'Anon'})`;
-    // Posts don't keep a fixed field order: pick the field that reads like a role, never a URL or location
-    const fields = parts.slice(1).filter((p) => p.length <= 100 && !/^(https?:\/\/|www\.)/i.test(p));
-    const role =
-      fields.find((p) => HN_ROLE_RX.test(p)) ||
-      fields.find((p) => !HN_LOCATION_HINT_RX.test(p) && !/^(full[- ]?time|part[- ]?time|contract)$/i.test(p)) ||
-      'Software / Engineering Role';
-    const locationParts = parts
-      .slice(1)
-      .filter((p) => !/^https?:\/\//i.test(p) && !/[$€£₹]\s*\d/.test(p))
-      .filter((p) => HN_LOCATION_HINT_RX.test(p) && !HN_NOT_LOCATION_RX.test(p))
-      .map((p) => p.split(/\.\s+/)[0].slice(0, 60).trim())
-      .filter(Boolean);
-    const rawLoc = locationParts.join(' • ') || (/\bremote\b/i.test(firstLine) ? 'Remote' : 'Unspecified');
-    const location = rawLoc.length > 75 ? `${rawLoc.slice(0, 72)}...` : rawLoc;
-
-    // Extract URL inside comment text if any, otherwise link directly to HN comment
-    const urlMatch = comment.text.match(/href="([^"]+)"/i);
-    const applyUrl = urlMatch ? decodeHtmlEntities(urlMatch[1]) : `https://news.ycombinator.com/item?id=${comment.id}`;
-
+    const post = parseHnPost(comment);
+    if (!post) continue;
     jobs.push(
       normalizeJobPayload({
         sourceId: source.id,
         sourceType: 'hackernews',
         externalId: comment.id,
-        title: role,
-        company,
-        location,
-        explicitRemote: /\bremote\b/i.test(firstLine),
+        title: post.title,
+        company: post.company,
+        location: post.location,
+        explicitRemote: post.explicitRemote,
         descriptionHtml: comment.text,
-        applyUrl,
+        applyUrl: post.applyUrl,
         companyUrl: `https://news.ycombinator.com/item?id=${comment.id}`,
         postedAt: comment.created_at || story.created_at || null,
-        contacts: extractHnContacts(comment, plain),
+        contacts: extractHnContacts(comment, post.plain),
       })
     );
   }

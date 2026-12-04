@@ -60,6 +60,18 @@ export const DEFAULT_SOURCES = [
   { id: 'keka-jupiter', name: 'Jupiter Money', type: 'keka', tier: 1, config: { slug: 'jupiter', companyName: 'Jupiter Money' } },
   { id: 'keka-niyo', name: 'Niyo', type: 'keka', tier: 1, config: { slug: 'niyo', companyName: 'Niyo' } },
   { id: 'keka-teachmint', name: 'Teachmint', type: 'keka', tier: 1, config: { slug: 'teachmint', companyName: 'Teachmint' } },
+  { id: 'keka-signzy', name: 'Signzy', type: 'keka', tier: 1, config: { slug: 'signzy', companyName: 'Signzy' } },
+  { id: 'keka-furlenco', name: 'Furlenco', type: 'keka', tier: 1, config: { slug: 'furlenco', companyName: 'Furlenco' } },
+  { id: 'keka-ekacare', name: 'Eka.care', type: 'keka', tier: 1, config: { slug: 'ekacare', companyName: 'Eka.care' } },
+  { id: 'keka-loop', name: 'Loop', type: 'keka', tier: 1, config: { slug: 'loop', companyName: 'Loop' } },
+  { id: 'keka-kukufm', name: 'Kuku FM', type: 'keka', tier: 1, config: { slug: 'kukufm', companyName: 'Kuku FM' } },
+  { id: 'keka-workindia', name: 'WorkIndia', type: 'keka', tier: 1, config: { slug: 'workindia', companyName: 'WorkIndia' } },
+  { id: 'zoho-zohocorp', name: 'Zoho', type: 'zohorecruit', tier: 1, config: { host: 'careers.zohocorp.com', companyName: 'Zoho', pollIntervalMinutes: 360 } },
+  // Big India engineering employers on ATS types we already support (found Dec 2026 by fingerprinting careers pages)
+  { id: 'wd-browserstack', name: 'BrowserStack', type: 'workday', tier: 1, config: { tenant: 'browserstack', wdNum: 3, site: 'External', companyName: 'BrowserStack', timeoutMs: 35000, pollIntervalMinutes: 60 } },
+  { id: 'wd-sprinklr', name: 'Sprinklr', type: 'workday', tier: 1, config: { tenant: 'sprinklr', wdNum: 1, site: 'careers', companyName: 'Sprinklr', timeoutMs: 35000, pollIntervalMinutes: 60 } },
+  { id: 'oracle-uber', name: 'Uber', type: 'oracle_hcm', tier: 1, config: { host: 'iaziqy.fa.ocs.oraclecloud.com', site: 'UberCareers', companyName: 'Uber', timeoutMs: 30000, weight: 2, pollIntervalMinutes: 60 } },
+  { id: 'sr-freshworks', name: 'Freshworks', type: 'smartrecruiters', tier: 1, config: { slug: 'Freshworks', companyName: 'Freshworks' } },
   { id: 'zoho-leegality', name: 'Leegality', type: 'zohorecruit', tier: 1, config: { host: 'leegality.zohorecruit.in', companyName: 'Leegality', pollIntervalMinutes: 120 } },
   { id: 'zoho-springworks', name: 'Springworks', type: 'zohorecruit', tier: 1, config: { host: 'springworks.zohorecruit.in', companyName: 'Springworks', pollIntervalMinutes: 120 } },
   { id: 'zoho-stage', name: 'STAGE', type: 'zohorecruit', tier: 1, config: { host: 'stage.zohorecruit.in', companyName: 'STAGE', pollIntervalMinutes: 120 } },
@@ -158,7 +170,6 @@ export const DEFAULT_SOURCES = [
   { id: 'ashby-harvey', name: 'Harvey AI', type: 'ashby', tier: 1, config: { slug: 'harvey', companyName: 'Harvey AI' } },
   { id: 'ashby-clickhouse', name: 'ClickHouse', type: 'ashby', tier: 1, config: { slug: 'clickhouse', companyName: 'ClickHouse' } },
   { id: 'ashby-cognition', name: 'Cognition', type: 'ashby', tier: 1, config: { slug: 'cognition', companyName: 'Cognition' } },
-  { id: 'ashby-cursor', name: 'Cursor', type: 'ashby', tier: 1, config: { slug: 'cursor', companyName: 'Cursor' } },
   { id: 'ashby-sierra', name: 'Sierra AI', type: 'ashby', tier: 1, config: { slug: 'sierra', companyName: 'Sierra AI' } },
   { id: 'ashby-baseten', name: 'Baseten', type: 'ashby', tier: 1, config: { slug: 'baseten', companyName: 'Baseten' } },
   { id: 'ashby-exa', name: 'Exa AI', type: 'ashby', tier: 1, config: { slug: 'exa', companyName: 'Exa AI' } },
@@ -242,6 +253,8 @@ export function seedDefaultSources(db) {
     'sr-visa', 'workable-canonical',
     // Retired Nov 2026: zero India-reachable fresher roles across their whole history
     'agg-arbeitnow', 'personio-main', 'teamtailor-main', 'bigtech-apple',
+    // Dec 2026: Cursor became Grok Build (xAI); its Ashby board is gone and x.ai/careers is Cloudflare-walled
+    'ashby-cursor',
   ];
   const placeholders = deadIds.map(() => '?').join(',');
   // One transaction: hundreds of separate autocommits are slow, especially on Windows
@@ -276,7 +289,7 @@ export function seedDefaultSources(db) {
   }
 }
 
-const ADAPTER_MAP = {
+export const ADAPTER_MAP = {
   greenhouse: scrapeGreenhouse,
   ashby: scrapeAshby,
   lever: scrapeLever,
@@ -361,7 +374,7 @@ export async function scrapeSingleSource(db, sourceRow, runId = 'manual') {
     const jobs = await adapter(source);
     const validJobs = Array.isArray(jobs) ? jobs.filter((j) => j && j.title && j.apply_url) : [];
     resolveOffsiteAtsUrls(validJobs);
-    const { newCount, updatedCount } = upsertJobsBatch(db, validJobs, source.id);
+    const { newCount, updatedCount, newIds } = upsertJobsBatch(db, validJobs, source.id);
     scanJobsForAtsCandidates(db, validJobs, source.id);
     const finishedAt = new Date().toISOString();
     const durationMs = Date.now() - t0;
@@ -392,6 +405,7 @@ export async function scrapeSingleSource(db, sourceRow, runId = 'manual') {
       status: 'success',
       fetched: validJobs.length,
       newCount,
+      newIds,
       updatedCount,
       durationMs,
       error: '',

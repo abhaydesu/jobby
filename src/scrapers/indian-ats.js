@@ -114,7 +114,12 @@ export async function scrapeKeka(source, options = {}) {
   const html = await fetchText(`https://${slug}.keka.com/careers/`, { ...opts, db: null });
   const portalId = source.config.portalId || extractKekaPortalId(html);
   if (!portalId) throw new Error(`Keka: no careers portal found for "${slug}"`);
-  const companyName = source.config.companyName || companyFromTitle(html, /^Careers at\s+(.+)$/i) || slug;
+  let companyName = source.config.companyName || companyFromTitle(html, /^Careers at\s+(.+)$/i);
+  if (!companyName) {
+    // Many portals have an empty <title>; the portal info endpoint always has the display name
+    const info = await fetchJson(`https://${slug}.keka.com/careers/api/organization/${portal}/careerportalinfo`, { ...opts, db: null }).catch(() => null);
+    companyName = info?.name || slug;
+  }
   const items = await fetchJson(`https://${slug}.keka.com/careers/api/embedjobs/${portal}/active/${portalId}`, opts);
   return parseKekaJobs(items, { ...source, config: { ...source.config, companyName } });
 }

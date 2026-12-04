@@ -156,3 +156,15 @@ Onsurity, Dhan AI (dhan.zohorecruit.com). Freshteam: Zetwerk, BharatPe, Haptik, 
 Empty portals (exist, 0 openings): Zoho: Unacademy, Zeta, SpotDraft, apna, Zostel; Freshteam: Cashfree, smallcase,
 Dhan, upGrad, Locus, Navi. `zupee.zohorecruit.in` belongs to PeoplePlus (a staffing firm), not Zupee.
 Most big consumer brands (Swiggy, Zepto, CRED, PhonePe, Flipkart…) were not found on any of the three.
+
+### Big Indian brands (Dec 2026 fingerprint pass)
+
+Added via existing adapters: BrowserStack (Workday), Sprinklr (Workday), Uber (Oracle HCM), Freshworks
+(SmartRecruiters), Zoho Corp (Zoho Recruit on careers.zohocorp.com). More Keka tenants: Signzy, Furlenco, Eka.care,
+Loop, Kuku FM, WorkIndia. Already covered: CRED, Meesho, Paytm (Lever), Groww, Razorpay (Greenhouse).
+
+Not readable (listed in the app's "Check manually" rail): Microsoft (Eightfold; API needs a session token, 429s
+otherwise), Flipkart and Navi (TurboHire; job list needs an anonymous bearer token), Zepto (bot challenge), Info Edge
+(403), Swiggy, PhonePe, Eternal (Zomato/Blinkit), Myntra, Nykaa, Urban Company, ShareChat, Juspay, Postman, InMobi,
+Delhivery (custom sites), Lenskart (ainterviews.com board), Dream Sports (Lever board gone).
+Cursor became Grok Build (xAI): its Ashby board 404s, cursor.com/careers lists no roles, x.ai/careers is Cloudflare-walled.

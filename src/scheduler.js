@@ -1,6 +1,6 @@
 import { EventEmitter } from 'node:events';
 import crypto from 'node:crypto';
-import { getSetting, setSetting, maybePruneDatabase } from './db.js';
+import { getSetting, setSetting, maybePruneDatabase, getAlertableJobs } from './db.js';
 import { scrapeSingleSource, runConcurrentPool } from './scrapers/index.js';
 import { scanJobsForAtsCandidates, verifyPendingCandidates } from './scrapers/autodiscover.js';
 
@@ -129,6 +129,20 @@ export class ScrapeScheduler extends EventEmitter {
         });
 
         const res = await scrapeSingleSource(this.db, sourceRow, runId);
+        const newIds = res.newIds || [];
+        delete res.newIds; // can be thousands of ids; not for the SSE payload
+        // A source's first scrape makes every job "new" — only alert once we have a baseline for it
+        if (newIds.length && sourceRow.last_scraped_at) {
+          try {
+            const minScore = Number(getSetting(this.db, 'notify_min_score', '80')) || 80;
+            const hits = getAlertableJobs(this.db, newIds, minScore);
+            if (hits.length) {
+              this.emit('event', { type: 'jobs:high_match', data: { source: sourceRow.name, total: hits.length, jobs: hits.slice(0, 10) } });
+            }
+          } catch (err) {
+            console.error('[Alerts]', err.message);
+          }
+        }
 
         this.currentRun.completed += 1;
         this.currentRun.currentSources = this.currentRun.currentSources.filter((n) => n !== sourceRow.name);

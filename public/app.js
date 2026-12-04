@@ -1729,6 +1729,7 @@ function handleSseEvent(evt) {
   }
 
   if (evt.type === 'scrape:complete') {
+    loadManualChecks();
     banner.classList.add('hidden');
     dot.className = 'status-led';
     label.textContent = 'Synced';
@@ -1747,6 +1748,11 @@ function handleSseEvent(evt) {
     invalidatePageCache();
     loadJobs();
     if (state.tab === 'fresh') loadFreshJobs();
+  }
+
+  if (evt.type === 'jobs:high_match') {
+    showJobAlert(evt.data);
+    invalidatePageCache();
   }
 
   if (evt.type === 'scheduler:updated') {
@@ -2247,8 +2253,212 @@ function bindEvents() {
   });
 }
 
+// ── Check manually ─────────────────────────────────────────────────────
+const MANUAL_DUE_DAYS = 3;
+const MANUAL_GROUPS = [
+  ['boards', 'Job boards'],
+  ['companies', 'Company careers sites'],
+  ['broken', 'Detected: not readable right now'],
+];
+const manualState = { items: [], showHidden: false };
+
+function manualIsDue(item) {
+  if (!item.checkedAt) return true;
+  return Date.now() - new Date(item.checkedAt).getTime() > MANUAL_DUE_DAYS * 864e5;
+}
+
+async function loadManualChecks() {
+  try {
+    const data = await api(`/api/manual-checks${manualState.showHidden ? '?all=1' : ''}`);
+    manualState.items = data.items || [];
+  } catch {
+    manualState.items = [];
+  }
+  renderManualChecks();
+}
+
+function renderManualChecks() {
+  const list = $('#manual-list');
+  if (!list) return;
+  const due = manualState.items.filter((it) => !it.hidden && manualIsDue(it)).length;
+  const badge = $('#manual-due-badge');
+  badge.textContent = String(due);
+  badge.classList.toggle('hidden', due === 0);
+  badge.title = `${due} not checked in the last ${MANUAL_DUE_DAYS} days`;
+
+  list.innerHTML = MANUAL_GROUPS.map(([key, label]) => {
+    const items = manualState.items
+      .filter((it) => it.group === key)
+      .sort((a, b) => Number(manualIsDue(b)) - Number(manualIsDue(a)));
+    if (!items.length) return '';
+    return `<span class="manual-group-label">${esc(label)}</span>${items
+      .map((it) => {
+        const isDue = manualIsDue(it);
+        const checked = it.checkedAt ? `checked ${timeAgo(it.checkedAt)} ago` : 'never checked';
+        return `<div class="manual-item ${isDue ? '' : 'is-checked'}" data-manual-id="${esc(it.id)}">
+          <div class="manual-name-row">
+            <a class="manual-name" href="${esc(it.url)}" target="_blank" rel="noopener noreferrer" data-manual-open>${esc(it.name)}</a>
+            ${isDue ? '<span class="manual-due-dot" title="Due for a check"></span>' : ''}
+          </div>
+          <p class="manual-why">${esc(it.why)}</p>
+          <div class="manual-meta">
+            <span class="mono">${checked}</span>
+            <span class="spacer"></span>
+            <button class="btn-link" type="button" data-manual-check>Checked</button>
+            <button class="btn-link muted-link" type="button" data-manual-hide>${it.hidden ? 'Unhide' : 'Hide'}</button>
+          </div>
+        </div>`;
+      })
+      .join('')}`;
+  }).join('') || '<p class="manual-why">Nothing to check right now.</p>';
+  $('#btn-manual-show-hidden').textContent = manualState.showHidden ? 'Hide hidden' : 'Show hidden';
+}
+
+async function markManual(id, payload) {
+  try {
+    const { item } = await api('/api/manual-checks/mark', { method: 'POST', body: JSON.stringify({ id, ...payload }) });
+    const it = manualState.items.find((x) => x.id === id);
+    if (it && item) {
+      it.checkedAt = item.checked_at;
+      it.hidden = Boolean(item.hidden);
+    }
+    if (it?.hidden && !manualState.showHidden) manualState.items = manualState.items.filter((x) => x.id !== id);
+    renderManualChecks();
+  } catch (err) {
+    toast(`Couldn't save: ${err.message}`, 'error');
+  }
+}
+
+function setManualOpen(open) {
+  document.body.classList.toggle('manual-collapsed', !open);
+  $('#btn-manual-toggle').setAttribute('aria-expanded', String(open));
+  try {
+    localStorage.setItem('jobby_manual_open', open ? '1' : '0');
+  } catch {}
+}
+
+function bindManualChecks() {
+  let stored = null;
+  try {
+    stored = localStorage.getItem('jobby_manual_open');
+  } catch {}
+  // Open by default where it fits as a column; on narrow screens it floats, so start closed
+  setManualOpen(stored === null ? window.innerWidth >= 1280 : stored === '1');
+
+  $('#btn-manual-toggle').addEventListener('click', () => {
+    const opening = document.body.classList.contains('manual-collapsed');
+    if (opening && state.tab !== 'feed') switchTab('feed');
+    setManualOpen(opening);
+  });
+  $('#btn-manual-close').addEventListener('click', () => setManualOpen(false));
+  $('#btn-manual-show-hidden').addEventListener('click', () => {
+    manualState.showHidden = !manualState.showHidden;
+    loadManualChecks();
+  });
+  $('#manual-list').addEventListener('click', (e) => {
+    const row = e.target.closest('[data-manual-id]');
+    if (!row) return;
+    const id = row.dataset.manualId;
+    if (e.target.closest('[data-manual-check]')) markManual(id, { checked: true });
+    else if (e.target.closest('[data-manual-hide]')) {
+      const it = manualState.items.find((x) => x.id === id);
+      markManual(id, { checked: false, hidden: !it?.hidden });
+    }
+  });
+}
+
+// ── Desktop alerts ─────────────────────────────────────────────────────
+function alertsEnabled() {
+  try {
+    return localStorage.getItem('jobby_alerts') === '1' && 'Notification' in window && Notification.permission === 'granted';
+  } catch {
+    return false;
+  }
+}
+
+function syncAlertToggle() {
+  const on = alertsEnabled();
+  const btn = $('#btn-alerts-toggle');
+  btn.setAttribute('aria-pressed', String(on));
+  btn.title = on
+    ? 'Desktop alerts for new high-match roles: on'
+    : 'Desktop alerts for new high-match roles: off';
+}
+
+async function toggleAlerts() {
+  if (!('Notification' in window)) {
+    toast('This browser does not support desktop notifications', 'error');
+    return;
+  }
+  if (alertsEnabled()) {
+    localStorage.setItem('jobby_alerts', '0');
+    syncAlertToggle();
+    toast('Desktop alerts off');
+    return;
+  }
+  const perm = Notification.permission === 'granted' ? 'granted' : await Notification.requestPermission();
+  if (perm !== 'granted') {
+    toast('Notifications are blocked for this site. Allow them in the browser’s site settings.', 'error');
+    return;
+  }
+  localStorage.setItem('jobby_alerts', '1');
+  syncAlertToggle();
+  toast('Desktop alerts on — keep a Jobby tab open (it can be in the background)');
+}
+
+function showJobAlert({ source, total, jobs }) {
+  if (!jobs?.length) return;
+  const top = jobs[0];
+  const title = total === 1 ? `New ${top.match_score}% match: ${top.title}` : `${total} new high-match roles`;
+  const body =
+    total === 1
+      ? `${top.company} · ${top.location || ''}`
+      : jobs.slice(0, 3).map((j) => `${j.match_score}% ${j.title} · ${j.company}`).join('\n');
+  toast(total === 1 ? `${title} — ${top.company}` : `${title} from ${source}`);
+  if (!alertsEnabled()) return;
+  try {
+    const n = new Notification(title, { body, tag: `jobby-${top.id}` });
+    n.onclick = () => {
+      window.focus();
+      if (!top.id) return;
+      if (state.tab !== 'feed') switchTab('feed');
+      openJobDrawer(top.id);
+      n.close();
+    };
+  } catch {
+    // Some browsers only allow notifications from a service worker; the toast above still shows
+  }
+}
+
+async function bindAlerts() {
+  syncAlertToggle();
+  $('#btn-alerts-toggle').addEventListener('click', toggleAlerts);
+  try {
+    const { minScore } = await api('/api/alerts');
+    $('#alert-min-score').value = String(minScore);
+  } catch {}
+  $('#alert-min-score').addEventListener('change', async (e) => {
+    try {
+      const { minScore } = await api('/api/alerts', { method: 'PUT', body: JSON.stringify({ minScore: Number(e.target.value) }) });
+      toast(`Alerts for new roles with fit ≥ ${minScore}%`);
+    } catch (err) {
+      toast(`Couldn't save: ${err.message}`, 'error');
+    }
+  });
+  $('#btn-test-alert').addEventListener('click', () => {
+    if (!alertsEnabled()) {
+      toast('Turn alerts on with the bell in the top bar first');
+      return;
+    }
+    showJobAlert({ source: 'Test', total: 1, jobs: [{ id: '', title: 'Software Engineer Intern', company: 'Jobby test', location: 'Bengaluru', match_score: 92 }] });
+  });
+}
+
 async function init() {
   bindEvents();
+  bindManualChecks();
+  bindAlerts();
+  loadManualChecks();
   connectSse();
   await Promise.all([loadJobs(), refreshSkillCloud()]);
 }
