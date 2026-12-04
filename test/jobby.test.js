@@ -2,6 +2,8 @@ import test from 'node:test';
 import assert from 'node:assert/strict';
 import http from 'node:http';
 import fs from 'node:fs';
+import os from 'node:os';
+import path from 'node:path';
 import {
   stripHtmlToText,
   sanitizeHtml,
@@ -15,11 +17,20 @@ import {
   classifyRoleCategory,
 } from '../src/nlp.js';
 import { scoreJobAgainstProfile, parseResumeText } from '../src/matcher.js';
-import { initDb, getProfile, updateProfile, upsertJobsBatch, queryJobs, deleteJobsFtsWhere, recordSourceHealth, getSourcesHealth, getSourceCandidates, expireStaleJobs } from '../src/db.js';
+import { initDb, getProfile, updateProfile, upsertJobsBatch, queryJobs, deleteJobsFtsWhere, buildConfigForAts, pruneDatabase, maybePruneDatabase, compactDatabaseOnce, recordSourceHealth, getSourcesHealth, getSourceCandidates, expireStaleJobs } from '../src/db.js';
 import { normalizeJobPayload, fetchWithHardening, computeDedupeHash, normalizeCityAliases, canonicalizeApplyUrl } from '../src/scrapers/normalize.js';
-import { detectAtsFromText, extractJsonLdJobPostings } from '../src/scrapers/fingerprinter.js';
+import { detectAtsFromText, detectAllAtsFromText, extractJsonLdJobPostings } from '../src/scrapers/fingerprinter.js';
 import { resolveOffsiteAtsUrls, scanJobsForAtsCandidates, verifyPendingCandidates } from '../src/scrapers/autodiscover.js';
 import { parseJobAlertEmail } from '../src/importer.js';
+import {
+  extractKekaPortalId,
+  parseKekaJobs,
+  extractZohoRecruitJobs,
+  parseZohoRecruitHtml,
+  parseFreshteamListing,
+  parseFreshteamJobPage,
+  scrapeFreshteam,
+} from '../src/scrapers/indian-ats.js';
 import { parseWorkdayListings, parseOracleHcm, parsePersonioXml, parseTeamtailorRss } from '../src/scrapers/ats.js';
 import {
   parseAmazonJobs,
@@ -203,7 +214,7 @@ test('Fingerprinter: detects Greenhouse, Ashby, Lever, and Schema.org JobPosting
   assert.equal(ldJobs[0].salary_min, 190000);
 });
 
-test('Database: FTS rows are tracked by rowid, so updates and deletes never full-scan the index', () => {
+test('Database: FTS rows are tracked by rowid; updates and deletes keep the contentless index consistent', () => {
   const db = initDb(':memory:');
   const mk = (title, desc) =>
     normalizeJobPayload({
@@ -219,18 +230,24 @@ test('Database: FTS rows are tracked by rowid, so updates and deletes never full
   upsertJobsBatch(db, [mk('Software Engineer', 'React and Node.js')], 'gh-fts');
   upsertJobsBatch(db, [mk('Software Engineer', 'React, Node.js and Kafka streaming pipelines')], 'gh-fts');
 
-  const ftsRows = db.prepare('SELECT rowid, job_id, description_text FROM jobs_fts').all();
+  const ftsRows = db.prepare('SELECT rowid FROM jobs_fts').all();
   assert.equal(ftsRows.length, 1, 'an update replaces the FTS row instead of adding a second one');
-  assert.match(ftsRows[0].description_text, /Kafka/);
   const job = db.prepare('SELECT id, fts_rowid FROM jobs').get();
   assert.equal(job.fts_rowid, ftsRows[0].rowid);
+  assert.deepEqual(db.prepare("SELECT rowid FROM jobs_fts WHERE jobs_fts MATCH 'kafka'").all().map((r) => r.rowid), [job.fts_rowid]);
+  // Contentless index: no second copy of the description is stored
+  assert.equal(db.prepare('SELECT description_text FROM jobs_fts').get().description_text, null);
   assert.equal(queryJobs(db, { q: 'kafka', seniority: 'all', roleCategory: 'all' }).jobs.length, 1);
 
-  const plan = db.prepare('EXPLAIN QUERY PLAN DELETE FROM jobs_fts WHERE rowid = (SELECT fts_rowid FROM jobs WHERE id = ?)').all('x');
-  assert.ok(plan.some((r) => /jobs_fts VIRTUAL TABLE INDEX 0:=/.test(r.detail)), 'FTS delete must be a rowid lookup');
 
+  // Index stays consistent through update ('delete' command with the exact old values) and delete
+  db.exec("INSERT INTO jobs_fts (jobs_fts) VALUES ('integrity-check')");
+  assert.equal(db.prepare("SELECT COUNT(*) AS c FROM jobs_fts WHERE jobs_fts MATCH 'react'").get().c, 1);
   deleteJobsFtsWhere(db, 'source_id = ?', 'gh-fts');
-  assert.equal(db.prepare('SELECT COUNT(*) AS c FROM jobs_fts').get().c, 0);
+  assert.equal(db.prepare("SELECT COUNT(*) AS c FROM jobs_fts WHERE jobs_fts MATCH 'react'").get().c, 0);
+  db.exec("INSERT INTO jobs_fts (jobs_fts) VALUES ('integrity-check')");
+  // contentless_delete=1 leaks internal rowids > 2^53 into last_insert_rowid, which makes node:sqlite's .run() throw
+  assert.doesNotMatch(db.prepare("SELECT sql FROM sqlite_master WHERE name = 'jobs_fts'").get().sql, /contentless_delete/);
   db.close();
 });
 
@@ -1353,4 +1370,132 @@ test('Startups lane ignores location but keeps a 3+ yrs bar; unstated level is a
   const maybe = queryJobs(db, { seniority: 'intern,junior,unknown', includeStats: false });
   assert.deepEqual(maybe.jobs.map((j) => j.external_id).sort(), ['blr', 'gh']);
   db.close();
+});
+
+test('Keka: portal id from careers page; embed API rows → jobs with INR stipend, intern level, decoded titles', () => {
+  const html = '<script src="https://acme.keka.com/careers/api/embedjobs/js/b5279857-cf81-4dde-a215-fc48957ee2b5"></script>';
+  assert.equal(extractKekaPortalId(html), 'b5279857-cf81-4dde-a215-fc48957ee2b5');
+  assert.equal(extractKekaPortalId('<html>nothing</html>'), null);
+
+  const items = JSON.parse(fs.readFileSync(new URL('./fixtures/keka.json', import.meta.url), 'utf8'));
+  const jobs = parseKekaJobs(items, { id: 'keka-jupiter', config: { slug: 'jupiter', companyName: 'Jupiter Money' } });
+  assert.equal(jobs.length, items.length);
+  const intern = jobs.find((j) => j.external_id === '999001');
+  assert.equal(intern.title, 'Software Engineer Intern & Trainee');
+  assert.equal(intern.seniority, 'intern');
+  assert.equal(intern.source_type, 'keka');
+  assert.equal(intern.company, 'Jupiter Money');
+  assert.equal(intern.apply_url, 'https://jupiter.keka.com/careers/jobdetails/999001');
+  assert.match(intern.location, /Bengaluru, India/);
+  assert.equal(intern.salary_currency, 'INR');
+  const sec = jobs.find((j) => /Security Engineer/.test(j.title));
+  assert.equal(sec.experience_min, 5, '"5-6 Years" experience string is used');
+  assert.match(sec.location, /Bengaluru/);
+});
+
+test('Zoho Recruit: hidden #jobs JSON → published openings with remote flag, experience and job URL', () => {
+  const html = fs.readFileSync(new URL('./fixtures/zohorecruit.html', import.meta.url), 'utf8');
+  assert.equal(extractZohoRecruitJobs(html).length, 3);
+  const jobs = parseZohoRecruitHtml(html, { id: 'zoho-leegality', config: { host: 'leegality.zohorecruit.in' } });
+  assert.equal(jobs.length, 2, 'unpublished openings are skipped');
+  assert.equal(jobs[0].company, 'Leegality', 'company falls back to the "Jobs at X" page title');
+  assert.equal(jobs[0].title, 'Platform Engineer – Trainee');
+  assert.equal(jobs[0].location, 'Gurugram, India');
+  assert.equal(jobs[0].experience_min, 0);
+  assert.equal(jobs[0].apply_url, 'https://leegality.zohorecruit.in/jobs/Careers/10926000065640817/Platform-Engineer-Trainee?source=CareerSite');
+  assert.equal(jobs[1].work_mode, 'remote');
+  assert.equal(jobs[1].experience_min, 2);
+  assert.equal(parseZohoRecruitHtml('<title>Jobs at Careers</title>', { id: 'x', name: 'Acme', config: { host: 'acme.zohorecruit.in' } }).length, 0);
+
+  // Discovery keeps the TLD (tenants live on .in or .com) and dedupes by host
+  const found = detectAllAtsFromText('Apply: https://dhan.zohorecruit.com/jobs/Careers/846092000002118001/Lead');
+  assert.equal(found.find((m) => m.type === 'zohorecruit')?.slug, 'dhan.zohorecruit.com');
+  assert.equal(buildConfigForAts('zohorecruit', 'dhan.zohorecruit.com').host, 'dhan.zohorecruit.com');
+  assert.equal(buildConfigForAts('zohorecruit', 'scripbox').host, 'scripbox.zohorecruit.in');
+});
+
+test('Freshteam: listing parse, JSON-LD job page, and only new tech roles are fetched', async () => {
+  const listHtml = fs.readFileSync(new URL('./fixtures/freshteam-list.html', import.meta.url), 'utf8');
+  const jobHtml = fs.readFileSync(new URL('./fixtures/freshteam-job.html', import.meta.url), 'utf8');
+  const entries = parseFreshteamListing(listHtml);
+  assert.deepEqual(entries.map((e) => e.id), ['8RrzHwmKvc5h', 'AbCd123', 'RmT0001']);
+  assert.equal(entries[0].title, 'Software Engineer - Backend');
+  assert.equal(entries[2].remote, true);
+
+  const src = { id: 'freshteam-haptik', config: { slug: 'haptik', companyName: 'Haptik' } };
+  const job = parseFreshteamJobPage(jobHtml, entries[0], src);
+  assert.equal(job.title, 'Software Engineer - Backend');
+  assert.equal(job.company, 'Haptik');
+  assert.equal(job.external_id, '8RrzHwmKvc5h');
+  assert.equal(job.apply_url, 'https://haptik.freshteam.com/jobs/8RrzHwmKvc5h/software-engineer-backend');
+  assert.equal(job.experience_min, 2);
+  assert.ok(job.posted_at);
+
+  const db = initDb(':memory:');
+  upsertJobsBatch(db, [job], 'freshteam-haptik');
+  const requested = [];
+  const fetchImpl = async (url) => {
+    requested.push(url);
+    return new Response(url.endsWith('/jobs') ? listHtml : jobHtml, { status: 200 });
+  };
+  const jobs = await scrapeFreshteam({ ...src, db }, { fetchImpl, sleepImpl: async () => {} });
+  assert.deepEqual(requested, ['https://haptik.freshteam.com/jobs', 'https://haptik.freshteam.com/jobs/RmT0001/frontend-engineer'],
+    'list page + the one new tech role; the known job and the sales role are not fetched');
+  assert.equal(jobs.length, 1);
+  assert.match(jobs[0].location, /^Remote/);
+  db.close();
+});
+
+test('DB housekeeping: prune drops only expired untriaged jobs (and their index rows); compaction switches to incremental vacuum', () => {
+  const db = initDb(':memory:');
+  const mk = (id, title) =>
+    normalizeJobPayload({
+      sourceId: 'gh-prune', sourceType: 'greenhouse', externalId: id, title, company: 'PruneCorp',
+      location: 'Bengaluru, India', descriptionHtml: '<p>React Node.js</p>', applyUrl: `https://boards.greenhouse.io/prunecorp/jobs/${id}`,
+    });
+  upsertJobsBatch(db, [mk('1', 'Dead Untriaged Engineer'), mk('2', 'Dead Saved Engineer'), mk('3', 'Live Engineer'), mk('4', 'Recently Expired Engineer')], 'gh-prune');
+  const old = new Date(Date.now() - 45 * 864e5).toISOString();
+  const recent = new Date(Date.now() - 5 * 864e5).toISOString();
+  db.prepare("UPDATE jobs SET is_active = 0, last_seen_at = ? WHERE external_id IN ('1', '2')").run(old);
+  db.prepare("UPDATE jobs SET status = 'saved' WHERE external_id = '2'").run();
+  db.prepare("UPDATE jobs SET is_active = 0, last_seen_at = ? WHERE external_id = '4'").run(recent);
+
+  const res = pruneDatabase(db, { days: 30 });
+  assert.equal(res.jobsDeleted, 1);
+  assert.deepEqual(db.prepare('SELECT external_id FROM jobs ORDER BY external_id').all().map((r) => r.external_id), ['2', '3', '4']);
+  assert.equal(db.prepare('SELECT COUNT(*) AS c FROM jobs_fts').get().c, 3, 'the index row goes with the job');
+  assert.equal(db.prepare('SELECT COUNT(*) AS c FROM job_sources WHERE job_id NOT IN (SELECT id FROM jobs)').get().c, 0);
+  assert.deepEqual(maybePruneDatabase(db), { jobsDeleted: 0 });
+  assert.equal(maybePruneDatabase(db), null, 'already pruned once today');
+  db.close();
+
+  const tmp = fs.mkdtempSync(path.join(os.tmpdir(), 'jobby-compact-'));
+  const fileDb = initDb(path.join(tmp, 'j.db'));
+  assert.equal(fileDb.prepare('PRAGMA auto_vacuum').get().auto_vacuum, 2, 'new files start with incremental auto-vacuum');
+  assert.equal(compactDatabaseOnce(fileDb), false);
+  fileDb.close();
+  fs.rmSync(tmp, { recursive: true, force: true });
+});
+
+test('Search index: legacy content-ful jobs_fts is rebuilt contentless with every job linked', () => {
+  const tmp = fs.mkdtempSync(path.join(os.tmpdir(), 'jobby-fts-'));
+  const file = path.join(tmp, 'legacy.db');
+  const db = initDb(file);
+  upsertJobsBatch(db, [normalizeJobPayload({
+    sourceId: 'gh-legacy', sourceType: 'greenhouse', externalId: '1', title: 'Rust Engineer', company: 'LegacyCorp',
+    location: 'Bengaluru, India', descriptionHtml: '<p>Tokio and Axum</p>', applyUrl: 'https://boards.greenhouse.io/legacycorp/jobs/1',
+  })], 'gh-legacy');
+  // Simulate a DB from before this change: content-ful FTS keyed by job_id, no fts_rowid links
+  db.exec(`DROP TABLE jobs_fts;
+    CREATE VIRTUAL TABLE jobs_fts USING fts5(job_id UNINDEXED, title, company, location, skills_text, description_text);
+    INSERT INTO jobs_fts (job_id, title, company, location, skills_text, description_text) SELECT id, title, company, location, '', description_text FROM jobs;
+    UPDATE jobs SET fts_rowid = NULL;`);
+  db.close();
+
+  const db2 = initDb(file);
+  assert.match(db2.prepare("SELECT sql FROM sqlite_master WHERE name = 'jobs_fts'").get().sql, /content=''/);
+  assert.equal(db2.prepare('SELECT COUNT(*) AS c FROM jobs WHERE fts_rowid IS NULL').get().c, 0);
+  assert.equal(queryJobs(db2, { q: 'axum', seniority: 'all', roleCategory: 'all' }).jobs.length, 1);
+  db2.close();
+  fs.rmSync(tmp, { recursive: true, force: true });
 });

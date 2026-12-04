@@ -71,7 +71,7 @@ const ATS_PATTERNS = [
   },
   {
     type: 'zohorecruit',
-    rx: /https?:\/\/([a-zA-Z0-9_-]+)\.zohorecruit\.(?:com|in)/i,
+    rx: /https?:\/\/([a-zA-Z0-9_-]+\.zohorecruit\.(?:com|in))/i,
   },
   {
     type: 'freshteam',

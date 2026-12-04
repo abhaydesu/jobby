@@ -1,6 +1,6 @@
 import { EventEmitter } from 'node:events';
 import crypto from 'node:crypto';
-import { getSetting, setSetting } from './db.js';
+import { getSetting, setSetting, maybePruneDatabase } from './db.js';
 import { scrapeSingleSource, runConcurrentPool } from './scrapers/index.js';
 import { scanJobsForAtsCandidates, verifyPendingCandidates } from './scrapers/autodiscover.js';
 
@@ -169,6 +169,11 @@ export class ScrapeScheduler extends EventEmitter {
         .all();
       scanJobsForAtsCandidates(this.db, activeJobs, label);
       const promoted = await verifyPendingCandidates(this.db, { limit: 3 }).catch(() => []);
+      try {
+        maybePruneDatabase(this.db);
+      } catch (err) {
+        console.error('[Prune Error]', err.message);
+      }
 
       const summary = {
         ...this.currentRun,

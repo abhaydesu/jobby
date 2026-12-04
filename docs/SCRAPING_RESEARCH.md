@@ -138,3 +138,21 @@ Takeaways:
 4. **Speed matters, modestly.** Hiring.cafe crawls ~2×/day and removes jobs when the source removes them. Evidence that early applicants do better is consistent in direction (St. Louis Fed: 41% of applications arrive within 48h) though vendor multipliers ("8× more interviews") are unreliable. A "new since last look" view is worth more than any scoring nuance.
 5. **Don't invent data.** The previous build filled 64% of jobs with benchmark "stipend estimates"; for a fresher deciding where to apply these are worse than nothing. Only stated pay is stored.
 6. **Naukri** has no public API; its private search API requires app-identity headers. Its job-alert emails (and LinkedIn's) can be imported via `POST /api/import/eml`, and the browser extension can save any page.
+
+## 6. Indian-startup ATS platforms (Dec 2026)
+
+Probed ~240 Indian product-company slugs on each platform. Unknown tenants return HTTP 200 on Zoho Recruit
+("… does not exist") and Freshteam ("We couldn't find …"), and a 302 on Keka, so existence checks read the body.
+
+| Platform | Verdict | How |
+| :--- | :--- | :--- |
+| Keka | ✅ Implemented | Public "embed jobs" widget API: `{slug}.keka.com/careers/` → portal GUID → `/careers/api/embedjobs/default/active/{guid}` (JSON: title, department, city, experience, INR salary range, published date, HTML description). |
+| Zoho Recruit | ✅ Implemented | `{host}/jobs/Careers` ships every published opening as JSON in a hidden `<input id="jobs">` (description, experience, city/remote, opened date). Tenants live on `.zohorecruit.in` or `.com`, so the host is stored. Page is ~1.7 MB; not cached. |
+| Freshteam | ✅ Implemented | Server-rendered list (`/jobs/{id}/{slug}` links) + schema.org JobPosting on each job page. Only new tech-titled roles are fetched (≤25/run, paced). Freshworks is winding Freshteam down; many portals say "No jobs found". |
+| Darwinbox | ❌ Not scrapable | Candidate API answers a Cloudflare block (403 "Attention Required") and the page loads a Turnstile challenge. |
+
+Live tenants found: Keka: Jupiter, Niyo, Teachmint. Zoho Recruit: Leegality, Springworks, STAGE, FYERS, Vedantu,
+Onsurity, Dhan AI (dhan.zohorecruit.com). Freshteam: Zetwerk, BharatPe, Haptik, SpotDraft, Housing.com.
+Empty portals (exist, 0 openings): Zoho: Unacademy, Zeta, SpotDraft, apna, Zostel; Freshteam: Cashfree, smallcase,
+Dhan, upGrad, Locus, Navi. `zupee.zohorecruit.in` belongs to PeoplePlus (a staffing firm), not Zupee.
+Most big consumer brands (Swiggy, Zepto, CRED, PhonePe, Flipkart…) were not found on any of the three.

@@ -16,6 +16,9 @@ const DIRECT_ATS_TYPES = new Set([
   'oracle_hcm',
   'personio',
   'teamtailor',
+  'keka',
+  'zohorecruit',
+  'freshteam',
 ]);
 
 export function resolveOffsiteAtsUrls(jobs = []) {

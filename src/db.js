@@ -19,6 +19,11 @@ const PRIORITY_ORDER_SQL = "CASE location_tier WHEN 'bangalore' THEN 1 WHEN 'rem
 export const CLASSIFIER_VERSION = '2026-11-geo-v2';
 // Early-stage startup feeds: founders are often reachable directly and flexible on location/experience
 export const STARTUP_SOURCE_TYPES = ['yc', 'hackernews'];
+// Contentless FTS5 index: no second copy of every description. Rows are removed with the classic 'delete'
+// command, which needs the exact values that were indexed (see ftsWriter). Not contentless_delete=1: its
+// tombstone writes leave sqlite3_last_insert_rowid() at internal ids above 2^53, and node:sqlite then throws
+// "Value is too large to be represented as a JavaScript number" on the connection's next .run().
+const FTS_OPTIONS = "content=''";
 const ROLE_CATEGORY_SQL = "COALESCE(json_extract(match_breakdown, '$.roleCategory'), 'tech')";
 
 function aliasJobsSql(expr) {
@@ -41,6 +46,8 @@ export function initDb(dbPath = process.env.JOBBY_DB_PATH || DEFAULT_DB_PATH) {
   }
 
   const db = new DatabaseSync(dbPath);
+  // Only takes effect on a brand-new file (before any table exists); existing files switch in compactDatabaseOnce
+  db.exec('PRAGMA auto_vacuum = INCREMENTAL;');
   db.exec('PRAGMA journal_mode = WAL;');
   db.exec('PRAGMA synchronous = NORMAL;');
   db.exec('PRAGMA foreign_keys = ON;');
@@ -142,7 +149,8 @@ export function initDb(dbPath = process.env.JOBBY_DB_PATH || DEFAULT_DB_PATH) {
       company,
       location,
       skills_text,
-      description_text
+      description_text,
+      ${FTS_OPTIONS}
     );
 
     CREATE TABLE IF NOT EXISTS scrape_logs (
@@ -170,7 +178,8 @@ export function initDb(dbPath = process.env.JOBBY_DB_PATH || DEFAULT_DB_PATH) {
       etag TEXT DEFAULT '',
       last_modified TEXT DEFAULT '',
       body TEXT NOT NULL,
-      updated_at TEXT NOT NULL
+      updated_at TEXT NOT NULL,
+      body_gz BLOB
     );
 
     CREATE TABLE IF NOT EXISTS source_health (
@@ -217,11 +226,22 @@ export function initDb(dbPath = process.env.JOBBY_DB_PATH || DEFAULT_DB_PATH) {
   if (!jobCols.includes('contacts')) {
     db.exec("ALTER TABLE jobs ADD COLUMN contacts TEXT NOT NULL DEFAULT '[]'");
   }
-  // jobs_fts.job_id is UNINDEXED, so "DELETE FROM jobs_fts WHERE job_id = ?" scans the whole index
-  // (~1.5 s on a 35k-job DB) and froze the server during scrapes. Each job stores its FTS rowid instead.
+  // Each job stores its FTS rowid: jobs_fts.job_id is UNINDEXED, so matching on it scanned the whole index
+  // (~1.5 s per call on a 35k-job DB) and froze the server during scrapes.
   if (!jobCols.includes('fts_rowid')) {
     db.exec('ALTER TABLE jobs ADD COLUMN fts_rowid INTEGER');
-    migrateFtsRowids(db);
+  }
+  db.exec('CREATE INDEX IF NOT EXISTS idx_jobs_fts_rowid ON jobs(fts_rowid)');
+  // The index is contentless: it doesn't keep a second copy of every description (~190 MB on a 35k-job DB)
+  const ftsSql = db.prepare("SELECT sql FROM sqlite_master WHERE name = 'jobs_fts'").get()?.sql || '';
+  if (!/content\s*=\s*''/i.test(ftsSql) || /contentless_delete/i.test(ftsSql)) {
+    rebuildFtsIndex(db);
+  }
+  const cacheCols = db.prepare('PRAGMA table_info(http_cache)').all().map((c) => c.name);
+  if (!cacheCols.includes('body_gz')) {
+    // Bodies are now stored gzipped; the old uncompressed rows are just a cache, so drop them
+    db.exec('ALTER TABLE http_cache ADD COLUMN body_gz BLOB');
+    db.exec('DELETE FROM http_cache');
   }
   // Geographic eligibility tier, mirrored out of match_breakdown by triggers so every write path
   // stays consistent. A real (not generated) column so the feed index can be fully covering.
@@ -338,24 +358,21 @@ export function initDb(dbPath = process.env.JOBBY_DB_PATH || DEFAULT_DB_PATH) {
 
 const SKILLS_TEXT_SQL = "COALESCE((SELECT group_concat(value, ' ') FROM json_each(jobs.skills)), '')";
 
-// One-time: link every job to its FTS row in a single pass, drop duplicate/orphan FTS rows, index any job missing one.
-function migrateFtsRowids(db) {
+// One-time: recreate jobs_fts as a contentless index and re-index every job, linking jobs.fts_rowid.
+function rebuildFtsIndex(db) {
+  const n = db.prepare('SELECT COUNT(*) AS c FROM jobs').get().c;
+  if (n > 1000) console.log(`🔧 Rebuilding the search index for ${n} jobs (one-time, ~10-30 s)...`);
   db.exec('BEGIN IMMEDIATE');
   try {
     db.exec(`
-      CREATE TEMP TABLE fts_map AS SELECT job_id, MAX(rowid) AS r FROM jobs_fts GROUP BY job_id;
-      CREATE UNIQUE INDEX temp.idx_fts_map_job ON fts_map(job_id);
-      UPDATE jobs SET fts_rowid = (SELECT r FROM fts_map WHERE fts_map.job_id = jobs.id);
-      DROP TABLE temp.fts_map;
-      DELETE FROM jobs_fts WHERE rowid NOT IN (SELECT fts_rowid FROM jobs WHERE fts_rowid IS NOT NULL);
+      DROP TABLE IF EXISTS jobs_fts;
+      CREATE VIRTUAL TABLE jobs_fts USING fts5(
+        job_id UNINDEXED, title, company, location, skills_text, description_text, ${FTS_OPTIONS}
+      );
+      UPDATE jobs SET fts_rowid = rowid;
+      INSERT INTO jobs_fts (rowid, title, company, location, skills_text, description_text)
+        SELECT fts_rowid, title, company, COALESCE(location, ''), ${SKILLS_TEXT_SQL}, COALESCE(description_text, '') FROM jobs;
     `);
-    const missing = db.prepare(`SELECT id, title, company, location, ${SKILLS_TEXT_SQL} AS skills_text, description_text FROM jobs WHERE fts_rowid IS NULL`).all();
-    const ins = db.prepare('INSERT INTO jobs_fts (job_id, title, company, location, skills_text, description_text) VALUES (?, ?, ?, ?, ?, ?)');
-    const link = db.prepare('UPDATE jobs SET fts_rowid = ? WHERE id = ?');
-    for (const m of missing) {
-      const { lastInsertRowid } = ins.run(m.id, m.title, m.company, m.location || '', m.skills_text, m.description_text || '');
-      link.run(lastInsertRowid, m.id);
-    }
     db.exec('COMMIT');
   } catch (err) {
     db.exec('ROLLBACK');
@@ -363,9 +380,100 @@ function migrateFtsRowids(db) {
   }
 }
 
+/**
+ * Housekeeping that keeps the DB from growing without bound. Deletes jobs that are inactive, were never
+ * triaged (status 'new': nothing saved, applied, dismissed or noted) and haven't been seen for `days`, plus
+ * scrape logs older than that. Then hands freed pages back to the OS (incremental auto-vacuum).
+ */
+export function pruneDatabase(db, { days = 30 } = {}) {
+  const cutoff = new Date(Date.now() - days * 864e5).toISOString();
+  const dead = "is_active = 0 AND status = 'new' AND user_notes = '' AND last_seen_at < ?";
+  db.exec('BEGIN IMMEDIATE');
+  let jobsDeleted = 0;
+  try {
+    deleteJobsFtsWhere(db, dead, cutoff);
+    db.prepare(`DELETE FROM job_sources WHERE job_id IN (SELECT id FROM jobs WHERE ${dead})`).run(cutoff);
+    jobsDeleted = Number(db.prepare(`DELETE FROM jobs WHERE ${dead}`).run(cutoff).changes || 0);
+    db.prepare('DELETE FROM scrape_logs WHERE started_at < ?').run(cutoff);
+    db.exec('COMMIT');
+  } catch (err) {
+    db.exec('ROLLBACK');
+    throw err;
+  }
+  db.exec('PRAGMA incremental_vacuum;');
+  return { jobsDeleted };
+}
+
+/** pruneDatabase at most once a day (it reads every inactive row, so not on every boot). */
+export function maybePruneDatabase(db, { days = 30, everyHours = 24 } = {}) {
+  const last = Date.parse(getSetting(db, 'last_pruned_at', '') || '');
+  if (Number.isFinite(last) && Date.now() - last < everyHours * 36e5) return null;
+  const res = pruneDatabase(db, { days });
+  setSetting(db, 'last_pruned_at', new Date().toISOString());
+  if (res.jobsDeleted > 0) console.log(`🧹 Pruned ${res.jobsDeleted} expired, untriaged jobs older than ${days} days`);
+  return res;
+}
+
+/** One-time full VACUUM that also switches the file to incremental auto-vacuum (needs a VACUUM to take effect). */
+export function compactDatabaseOnce(db) {
+  if (db.prepare('PRAGMA auto_vacuum').get()?.auto_vacuum === 2) return false;
+  const pages = db.prepare('PRAGMA page_count').get()?.page_count || 0;
+  if (pages > 25000) console.log(`🗜️  Compacting the database (one-time, ${Math.round((pages * 4096) / 1048576)} MB)...`);
+  db.exec('PRAGMA auto_vacuum = INCREMENTAL;');
+  db.exec('VACUUM;');
+  db.exec('PRAGMA wal_checkpoint(TRUNCATE);');
+  return true;
+}
+
+// What a job contributes to the search index, computed the same way everywhere (insert, delete, rebuild)
+const FTS_SOURCE_SQL = `SELECT id, fts_rowid, title, company, COALESCE(location, '') AS location, ${SKILLS_TEXT_SQL} AS skills_text, COALESCE(description_text, '') AS description_text FROM jobs`;
+
+/**
+ * All writes to jobs_fts go through here. Typical use: `const old = w.read(id)` before changing a job's
+ * indexed columns, then `w.replace(old)` after; `w.remove(row)` before deleting a job.
+ */
+export function ftsWriter(db) {
+  const readStmt = db.prepare(`${FTS_SOURCE_SQL} WHERE id = ?`);
+  const delStmt = db.prepare(
+    "INSERT INTO jobs_fts (jobs_fts, rowid, title, company, location, skills_text, description_text) VALUES ('delete', ?, ?, ?, ?, ?, ?)"
+  );
+  const insWithRowid = db.prepare(
+    'INSERT INTO jobs_fts (rowid, title, company, location, skills_text, description_text) VALUES (?, ?, ?, ?, ?, ?)'
+  );
+  const insNew = db.prepare('INSERT INTO jobs_fts (title, company, location, skills_text, description_text) VALUES (?, ?, ?, ?, ?)');
+  const link = db.prepare('UPDATE jobs SET fts_rowid = ? WHERE id = ?');
+  const remove = (row) => {
+    if (row && row.fts_rowid != null) {
+      delStmt.run(row.fts_rowid, row.title, row.company, row.location, row.skills_text, row.description_text);
+    }
+  };
+  const add = (jobId, rowid = null) => {
+    const cur = readStmt.get(jobId);
+    if (!cur) return;
+    const vals = [cur.title, cur.company, cur.location, cur.skills_text, cur.description_text];
+    if (rowid != null) {
+      insWithRowid.run(rowid, ...vals);
+      if (cur.fts_rowid !== rowid) link.run(rowid, jobId);
+    } else {
+      link.run(insNew.run(...vals).lastInsertRowid, jobId);
+    }
+  };
+  return {
+    read: (jobId) => readStmt.get(jobId) || null,
+    remove,
+    add,
+    /** Re-index a job whose indexed columns changed; `old` is read() from before the change. */
+    replace(old, jobId = old?.id) {
+      remove(old);
+      add(jobId, old?.fts_rowid ?? null);
+    },
+  };
+}
+
 // Removes FTS rows for jobs matching a WHERE clause on `jobs`; call before deleting those jobs.
 export function deleteJobsFtsWhere(db, whereSql, ...params) {
-  db.prepare(`DELETE FROM jobs_fts WHERE rowid IN (SELECT fts_rowid FROM jobs WHERE fts_rowid IS NOT NULL AND (${whereSql}))`).run(...params);
+  const w = ftsWriter(db);
+  for (const row of db.prepare(`${FTS_SOURCE_SQL} WHERE fts_rowid IS NOT NULL AND (${whereSql})`).all(...params)) w.remove(row);
 }
 
 export function getSetting(db, key, fallback = null) {
@@ -467,6 +575,14 @@ export function buildConfigForAts(type, boardToken, url = '', name = '') {
   if (type === 'teamtailor') {
     return { host: token, companyName: name || token.split('.')[0] };
   }
+  if (type === 'zohorecruit') {
+    // token is the full host (acme.zohorecruit.in / .com); older candidates stored just the subdomain
+    const host = token.includes('.') ? token.toLowerCase() : `${token.toLowerCase()}.zohorecruit.in`;
+    return { host, companyName: name || host.split('.')[0] };
+  }
+  if (type === 'keka' || type === 'freshteam') {
+    return { slug: token.toLowerCase(), companyName: name || token };
+  }
   if (
     ['greenhouse', 'ashby', 'lever', 'smartrecruiters', 'workable', 'recruitee', 'rippling', 'pinpoint', 'personio'].includes(type)
   ) {
@@ -490,6 +606,9 @@ export function upsertSourceCandidate(db, { name, type, boardToken, url = '', ti
     if (s.id === candidateId) return { inserted: false, alreadyActive: true, candidate: null };
     const sc = safeJsonParse(s.config, {});
     if (sc.slug && sc.slug.toLowerCase() === tokenLower) return { inserted: false, alreadyActive: true, candidate: null };
+    if (cleanType === 'zohorecruit' && sc.host && cfg.host && sc.host.toLowerCase() === cfg.host.toLowerCase()) {
+      return { inserted: false, alreadyActive: true, candidate: null };
+    }
     if (
       cleanType === 'workday' &&
       sc.tenant &&
@@ -722,6 +841,7 @@ export function syncFresherProfileAndReclassify(db) {
     'UPDATE jobs SET seniority = ?, experience_min = ?, experience_max = ?, work_mode = ?, location = ?, salary_min = ?, salary_max = ?, salary_currency = ?, salary_period = ?, salary_raw = ?, is_salary_estimated = ?, match_score = ?, match_breakdown = ? WHERE id = ?'
   );
 
+  const fts = ftsWriter(db);
   db.exec('BEGIN IMMEDIATE');
   try {
     for (const row of rows) {
@@ -770,6 +890,8 @@ export function syncFresherProfileAndReclassify(db) {
         visa_sponsorship: Boolean(row.visa_sponsorship),
       };
       const scored = scoreJobAgainstProfile(jobObj, profile);
+      // location is indexed: re-index if the cleanup below changes it
+      const oldIndexed = (cleanLoc || '') !== (row.location || '') ? fts.read(row.id) : null;
       updateStmt.run(
         seniority,
         exp.min,
@@ -786,6 +908,7 @@ export function syncFresherProfileAndReclassify(db) {
         JSON.stringify(scored.breakdown),
         row.id
       );
+      if (oldIndexed) fts.replace(oldIndexed);
     }
     db.exec('COMMIT');
   } catch (err) {
@@ -849,6 +972,8 @@ export function hydrateJobRow(row, includeDescription = false) {
 }
 
 const FULL_SNAPSHOT_ATS = new Set([
+  'keka',
+  'zohorecruit',
   'greenhouse',
   'ashby',
   'lever',
@@ -859,6 +984,9 @@ const FULL_SNAPSHOT_ATS = new Set([
 ]);
 
 const TIER1_SOURCE_TYPES = new Set([
+  'keka',
+  'zohorecruit',
+  'freshteam',
   'greenhouse',
   'ashby',
   'lever',
@@ -1028,17 +1156,7 @@ export function upsertJobsBatch(db, normalizedJobs, sourceId) {
       apply_url = excluded.apply_url,
       seen_at = excluded.seen_at
   `);
-  const deleteFts = db.prepare('DELETE FROM jobs_fts WHERE rowid = (SELECT fts_rowid FROM jobs WHERE id = ?)');
-  const insertFtsStmt = db.prepare(
-    'INSERT INTO jobs_fts (job_id, title, company, location, skills_text, description_text) VALUES (?, ?, ?, ?, ?, ?)'
-  );
-  const linkFts = db.prepare('UPDATE jobs SET fts_rowid = ? WHERE id = ?');
-  const insertFts = {
-    run(jobId, ...rest) {
-      const { lastInsertRowid } = insertFtsStmt.run(jobId, ...rest);
-      linkFts.run(lastInsertRowid, jobId);
-    },
-  };
+  const fts = ftsWriter(db);
 
   db.exec('BEGIN IMMEDIATE');
   try {
@@ -1050,7 +1168,6 @@ export function upsertJobsBatch(db, normalizedJobs, sourceId) {
         (canonicalUrl ? findExistingByCanonical.get(canonicalUrl) : null);
       seenJobIds.add(existing ? existing.id : j.id);
       const skillsJson = JSON.stringify(j.skills || []);
-      const skillsText = (j.skills || []).join(' ');
       const contactsJson = JSON.stringify(Array.isArray(j.contacts) ? j.contacts : []);
 
       if (!existing) {
@@ -1093,7 +1210,7 @@ export function upsertJobsBatch(db, normalizedJobs, sourceId) {
           contactsJson
         );
         upsertJobSource.run(j.id, j.source_id, j.source_type, j.apply_url || '', now);
-        insertFts.run(j.id, j.title, j.company, j.location || '', skillsText, j.description_text || '');
+        fts.add(j.id);
         newCount++;
       } else {
         if (existing.source_id && existing.source_id !== j.source_id) {
@@ -1125,6 +1242,7 @@ export function upsertJobsBatch(db, normalizedJobs, sourceId) {
           if (isUnchanged) {
             touchExistingJob.run(now, existing.id);
           } else {
+            const oldIndexed = fts.read(existing.id);
             updateJob.run(
               canonicalUrl,
               j.external_id,
@@ -1161,8 +1279,7 @@ export function upsertJobsBatch(db, normalizedJobs, sourceId) {
               contactsJson,
               existing.id
             );
-            deleteFts.run(existing.id);
-            insertFts.run(existing.id, j.title, j.company, j.location || '', skillsText, j.description_text || '');
+            fts.replace(oldIndexed);
           }
         } else {
           touchExistingJob.run(now, existing.id);
@@ -1241,7 +1358,7 @@ export function queryJobs(db, params = {}) {
 
   const ftsQuery = buildFtsQuery(q);
   if (ftsQuery) {
-    joinFts = 'JOIN jobs_fts fts ON fts.job_id = j.id';
+    joinFts = 'JOIN jobs_fts fts ON j.fts_rowid = fts.rowid';
     where.push('jobs_fts MATCH ?');
     args.push(ftsQuery);
   } else if (q && q.trim()) {

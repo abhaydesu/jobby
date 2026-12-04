@@ -35,6 +35,7 @@ import {
 import { scrapeCustomUrl } from './fingerprinter.js';
 import { scrapeYCJobs } from './startups.js';
 import { scrapeCutshort } from './india.js';
+import { scrapeKeka, scrapeZohoRecruit, scrapeFreshteam } from './indian-ats.js';
 import { resolveOffsiteAtsUrls, scanJobsForAtsCandidates } from './autodiscover.js';
 import { upsertJobsBatch, recordSourceHealth, deleteJobsFtsWhere } from '../db.js';
 
@@ -52,6 +53,25 @@ export const DEFAULT_SOURCES = [
   { id: 'agg-himalayas', name: 'Himalayas (Remote Tech)', type: 'himalayas', tier: 3, config: { category: 'Remote Tech' } },
   { id: 'agg-jobicy', name: 'Jobicy (Remote Jobs)', type: 'jobicy', tier: 3, config: { category: 'Remote' } },
   { id: 'agg-wwr', name: 'We Work Remotely (RSS)', type: 'wwr', tier: 3, config: { category: 'Remote' } },
+
+  // Tier 1: Indian-startup ATS platforms (Keka / Zoho Recruit / Freshteam). Tenants found by probing ~240
+  // Indian product-company slugs in Dec 2026; only portals with live openings are listed. Darwinbox is not
+  // scrapable (Cloudflare-blocked API). See src/scrapers/indian-ats.js.
+  { id: 'keka-jupiter', name: 'Jupiter Money', type: 'keka', tier: 1, config: { slug: 'jupiter', companyName: 'Jupiter Money' } },
+  { id: 'keka-niyo', name: 'Niyo', type: 'keka', tier: 1, config: { slug: 'niyo', companyName: 'Niyo' } },
+  { id: 'keka-teachmint', name: 'Teachmint', type: 'keka', tier: 1, config: { slug: 'teachmint', companyName: 'Teachmint' } },
+  { id: 'zoho-leegality', name: 'Leegality', type: 'zohorecruit', tier: 1, config: { host: 'leegality.zohorecruit.in', companyName: 'Leegality', pollIntervalMinutes: 120 } },
+  { id: 'zoho-springworks', name: 'Springworks', type: 'zohorecruit', tier: 1, config: { host: 'springworks.zohorecruit.in', companyName: 'Springworks', pollIntervalMinutes: 120 } },
+  { id: 'zoho-stage', name: 'STAGE', type: 'zohorecruit', tier: 1, config: { host: 'stage.zohorecruit.in', companyName: 'STAGE', pollIntervalMinutes: 120 } },
+  { id: 'zoho-fyers', name: 'FYERS', type: 'zohorecruit', tier: 1, config: { host: 'fyers.zohorecruit.in', companyName: 'FYERS', pollIntervalMinutes: 120 } },
+  { id: 'zoho-vedantu', name: 'Vedantu', type: 'zohorecruit', tier: 1, config: { host: 'vedantu.zohorecruit.in', companyName: 'Vedantu', pollIntervalMinutes: 120 } },
+  { id: 'zoho-onsurity', name: 'Onsurity', type: 'zohorecruit', tier: 1, config: { host: 'onsurity.zohorecruit.in', companyName: 'Onsurity', pollIntervalMinutes: 120 } },
+  { id: 'zoho-dhan-ai', name: 'Dhan AI', type: 'zohorecruit', tier: 1, config: { host: 'dhan.zohorecruit.com', companyName: 'Dhan AI', pollIntervalMinutes: 120 } },
+  { id: 'freshteam-zetwerk', name: 'Zetwerk', type: 'freshteam', tier: 1, config: { slug: 'zetwerk', companyName: 'Zetwerk', pollIntervalMinutes: 120 } },
+  { id: 'freshteam-bharatpe', name: 'BharatPe', type: 'freshteam', tier: 1, config: { slug: 'bharatpe', companyName: 'BharatPe', pollIntervalMinutes: 120 } },
+  { id: 'freshteam-haptik', name: 'Haptik', type: 'freshteam', tier: 1, config: { slug: 'haptik', companyName: 'Haptik', pollIntervalMinutes: 120 } },
+  { id: 'freshteam-spotdraft', name: 'SpotDraft', type: 'freshteam', tier: 1, config: { slug: 'spotdraft', companyName: 'SpotDraft', pollIntervalMinutes: 120 } },
+  { id: 'freshteam-housing', name: 'Housing.com', type: 'freshteam', tier: 1, config: { slug: 'housing', companyName: 'Housing.com', pollIntervalMinutes: 120 } },
 
   // Tier 1: Direct Greenhouse ATS Boards (Global Leaders + Bengaluru/India Engineering Hubs)
   { id: 'gh-stripe', name: 'Stripe', type: 'greenhouse', tier: 1, config: { slug: 'stripe', companyName: 'Stripe' } },
@@ -278,6 +298,9 @@ const ADAPTER_MAP = {
   wwr: scrapeWeWorkRemotely,
   hackernews: scrapeHackerNewsWhoIsHiring,
   yc: scrapeYCJobs,
+  keka: scrapeKeka,
+  zohorecruit: scrapeZohoRecruit,
+  freshteam: scrapeFreshteam,
   simplify: scrapeSimplifyGithub,
   amazon: scrapeAmazonJobs,
   google: scrapeGoogleCareers,

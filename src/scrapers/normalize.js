@@ -1,3 +1,5 @@
+import { gzip, gunzip } from 'node:zlib';
+import { promisify } from 'node:util';
 import crypto from 'node:crypto';
 import {
   stripHtmlToText,
@@ -16,6 +18,8 @@ export const USER_AGENT =
   'Mozilla/5.0 (Macintosh; Intel Mac OS X 10_15_7) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/126.0.0.0 Safari/537.36';
 
 const HOST_NEXT_SLOT = new Map();
+const gzipAsync = promisify(gzip);
+const gunzipAsync = promisify(gunzip);
 
 function defaultSleep(ms) {
   return ms > 0 ? new Promise((resolve) => setTimeout(resolve, ms)) : Promise.resolve();
@@ -64,7 +68,7 @@ export async function fetchWithHardening(url, options = {}) {
   } = options;
 
   const upperMethod = String(method).toUpperCase();
-  const cached = db && upperMethod === 'GET' ? db.prepare('SELECT etag, last_modified, body FROM http_cache WHERE url = ?').get(url) : null;
+  const cached = db && upperMethod === 'GET' ? db.prepare('SELECT etag, last_modified, body, body_gz FROM http_cache WHERE url = ?').get(url) : null;
 
   let lastErr;
   for (let attempt = 0; attempt <= retries; attempt++) {
@@ -90,7 +94,8 @@ export async function fetchWithHardening(url, options = {}) {
       });
 
       if (res.status === 304 && cached) {
-        return { text: cached.body, status: 304, headers: res.headers, fromCache: true };
+        const text = cached.body_gz ? (await gunzipAsync(cached.body_gz)).toString('utf8') : cached.body;
+        return { text, status: 304, headers: res.headers, fromCache: true };
       }
 
       if (res.status === 429 || res.status >= 500) {
@@ -114,9 +119,11 @@ export async function fetchWithHardening(url, options = {}) {
         const etag = res.headers?.get?.('etag') || '';
         const lastMod = res.headers?.get?.('last-modified') || '';
         if (etag || lastMod) {
+          // Gzipped off the main thread: API bodies are big JSON (up to ~45 MB) and compress ~10x
+          const gz = await gzipAsync(Buffer.from(text, 'utf8'));
           db.prepare(
-            'INSERT INTO http_cache (url, etag, last_modified, body, updated_at) VALUES (?, ?, ?, ?, ?) ON CONFLICT(url) DO UPDATE SET etag = excluded.etag, last_modified = excluded.last_modified, body = excluded.body, updated_at = excluded.updated_at'
-          ).run(url, etag, lastMod, text, new Date().toISOString());
+            "INSERT INTO http_cache (url, etag, last_modified, body, body_gz, updated_at) VALUES (?, ?, ?, '', ?, ?) ON CONFLICT(url) DO UPDATE SET etag = excluded.etag, last_modified = excluded.last_modified, body = '', body_gz = excluded.body_gz, updated_at = excluded.updated_at"
+          ).run(url, etag, lastMod, gz, new Date().toISOString());
         }
       }
       return { text, status: res.status, headers: res.headers, fromCache: false };

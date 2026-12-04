@@ -21,6 +21,8 @@ import {
   upsertJobsBatch,
   syncFresherProfileAndReclassify,
   deleteJobsFtsWhere,
+  maybePruneDatabase,
+  compactDatabaseOnce,
 } from './db.js';
 import { parseResumeText } from './matcher.js';
 import { seedDefaultSources, hydrateSourceRow } from './scrapers/index.js';
@@ -108,6 +110,10 @@ export function createApp({ dbPath } = {}) {
   if (getSetting(db, 'classifier_version') !== CLASSIFIER_VERSION) {
     syncFresherProfileAndReclassify(db);
     setSetting(db, 'classifier_version', CLASSIFIER_VERSION);
+  }
+  if (!dbPath || dbPath !== ':memory:') {
+    maybePruneDatabase(db);
+    compactDatabaseOnce(db);
   }
   const scheduler = new ScrapeScheduler(db);
   const sseClients = new Set();

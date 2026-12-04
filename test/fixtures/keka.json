@@ -1,0 +1,89 @@
+[
+ {
+  "id": 145340,
+  "title": "Security Engineer 3",
+  "description": "<p>Security Engineer 3 role at Jupiter. Work with Go, Kubernetes and AWS.</p>",
+  "departmentIdentifier": "52eb8a95-f16a-4da1-9763-07ccb5f9e446",
+  "departmentName": "Engineering – Risk Tech",
+  "excerpt": "",
+  "jobLocations": [
+   {
+    "id": 31395,
+    "name": "Europa Bangalore",
+    "city": "Bengaluru",
+    "state": "KA",
+    "countryCode": "IN",
+    "countryName": "India"
+   }
+  ],
+  "jobType": 2,
+  "experience": "5-6 Years",
+  "salaryRange": {
+   "currency": "INR",
+   "salaryPeriod": 0,
+   "cultureInfo": "en-IN"
+  },
+  "salaryRangeFormat": "",
+  "publishedOn": "2026-10-22T10:19:10.517Z",
+  "publishedSinceDays": 43,
+  "skillNames": []
+ },
+ {
+  "id": 134831,
+  "title": "Devops Engineer - SDE 2",
+  "description": "<p>Devops Engineer - SDE 2 role at Jupiter. Work with Go, Kubernetes and AWS.</p>",
+  "departmentIdentifier": "387a3926-bffc-457f-b061-cbfbf2ecb155",
+  "departmentName": "Engineering",
+  "excerpt": "",
+  "jobLocations": [
+   {
+    "id": 31395,
+    "name": "Europa Bangalore",
+    "city": "Bengaluru",
+    "state": "KA",
+    "countryCode": "IN",
+    "countryName": "India"
+   }
+  ],
+  "jobType": 2,
+  "experience": "3-5",
+  "salaryRange": {
+   "currency": "INR",
+   "salaryPeriod": 0,
+   "cultureInfo": "en-IN"
+  },
+  "salaryRangeFormat": "",
+  "publishedOn": "2026-07-15T07:26:49.647Z",
+  "publishedSinceDays": 142,
+  "skillNames": []
+ },
+ {
+  "id": 999001,
+  "title": "Software Engineer Intern &amp; Trainee",
+  "departmentName": "Engineering",
+  "jobLocations": [
+   {
+    "id": 1,
+    "name": "Remote",
+    "city": "Bengaluru",
+    "state": "KA",
+    "countryCode": "IN",
+    "countryName": "India"
+   }
+  ],
+  "jobType": 1,
+  "experience": "0-1 Years",
+  "salaryRange": {
+   "currency": "INR",
+   "min": 30000,
+   "max": 40000,
+   "salaryPeriod": 0
+  },
+  "publishedOn": "2026-11-30T10:00:00.000Z",
+  "skillNames": [
+   "React",
+   "Node.js"
+  ],
+  "description": "<p>Build React and Node.js features. Stipend provided.</p>"
+ }
+]
