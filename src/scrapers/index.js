@@ -36,7 +36,7 @@ import { scrapeCustomUrl } from './fingerprinter.js';
 import { scrapeYCJobs } from './startups.js';
 import { scrapeCutshort } from './india.js';
 import { resolveOffsiteAtsUrls, scanJobsForAtsCandidates } from './autodiscover.js';
-import { upsertJobsBatch, recordSourceHealth } from '../db.js';
+import { upsertJobsBatch, recordSourceHealth, deleteJobsFtsWhere } from '../db.js';
 
 export const DEFAULT_SOURCES = [
   // Tier 2: Dedicated Early-Career & Intern/New-Grad Repositories + Startup Feeds
@@ -224,27 +224,35 @@ export function seedDefaultSources(db) {
     'agg-arbeitnow', 'personio-main', 'teamtailor-main', 'bigtech-apple',
   ];
   const placeholders = deadIds.map(() => '?').join(',');
-  // Untriaged jobs go; anything saved/applied/noted is kept
-  db.prepare(`DELETE FROM jobs_fts WHERE job_id IN (SELECT id FROM jobs WHERE source_id IN (${placeholders}) AND status = 'new')`).run(...deadIds);
-  db.prepare(`DELETE FROM jobs WHERE source_id IN (${placeholders}) AND status = 'new'`).run(...deadIds);
-  db.prepare(`DELETE FROM sources WHERE id IN (${placeholders})`).run(...deadIds);
+  // One transaction: hundreds of separate autocommits are slow, especially on Windows
+  db.exec('BEGIN IMMEDIATE');
+  try {
+    // Untriaged jobs go; anything saved/applied/noted is kept
+    deleteJobsFtsWhere(db, `source_id IN (${placeholders}) AND status = 'new'`, ...deadIds);
+    db.prepare(`DELETE FROM jobs WHERE source_id IN (${placeholders}) AND status = 'new'`).run(...deadIds);
+    db.prepare(`DELETE FROM sources WHERE id IN (${placeholders})`).run(...deadIds);
 
-  // One-time: 'agg-yc-jobs' used to hold HN "X (YC S22) is hiring" ads; it now holds ycombinator.com/jobs postings
-  db.prepare(`DELETE FROM jobs_fts WHERE job_id IN (SELECT id FROM jobs WHERE source_id = 'agg-yc-jobs' AND status = 'new' AND apply_url NOT LIKE 'https://www.ycombinator.com/companies/%')`).run();
-  db.prepare(`DELETE FROM jobs WHERE source_id = 'agg-yc-jobs' AND status = 'new' AND apply_url NOT LIKE 'https://www.ycombinator.com/companies/%'`).run();
+    // One-time: 'agg-yc-jobs' used to hold HN "X (YC S22) is hiring" ads; it now holds ycombinator.com/jobs postings
+    deleteJobsFtsWhere(db, "source_id = 'agg-yc-jobs' AND status = 'new' AND apply_url NOT LIKE 'https://www.ycombinator.com/companies/%'");
+    db.prepare(`DELETE FROM jobs WHERE source_id = 'agg-yc-jobs' AND status = 'new' AND apply_url NOT LIKE 'https://www.ycombinator.com/companies/%'`).run();
 
-  const upsert = db.prepare(`
-    INSERT INTO sources (id, name, type, tier, config, enabled, scrape_interval_mins)
-    VALUES (?, ?, ?, ?, ?, 1, ?)
-    ON CONFLICT(id) DO UPDATE SET
-      name = excluded.name,
-      config = excluded.config,
-      scrape_interval_mins = excluded.scrape_interval_mins
-  `);
-  for (const s of DEFAULT_SOURCES) {
-    const meta = resolveSourceScheduleMeta(s);
-    const enrichedConfig = { ...s.config, ...meta };
-    upsert.run(s.id, s.name, s.type, s.tier, JSON.stringify(enrichedConfig), meta.pollIntervalMinutes);
+    const upsert = db.prepare(`
+      INSERT INTO sources (id, name, type, tier, config, enabled, scrape_interval_mins)
+      VALUES (?, ?, ?, ?, ?, 1, ?)
+      ON CONFLICT(id) DO UPDATE SET
+        name = excluded.name,
+        config = excluded.config,
+        scrape_interval_mins = excluded.scrape_interval_mins
+    `);
+    for (const s of DEFAULT_SOURCES) {
+      const meta = resolveSourceScheduleMeta(s);
+      const enrichedConfig = { ...s.config, ...meta };
+      upsert.run(s.id, s.name, s.type, s.tier, JSON.stringify(enrichedConfig), meta.pollIntervalMinutes);
+    }
+    db.exec('COMMIT');
+  } catch (err) {
+    db.exec('ROLLBACK');
+    throw err;
   }
 }
 

@@ -29,7 +29,7 @@ Auto-discovery mines ATS links out of India-reachable postings and only promotes
 
 ## Quick Start
 
-Requires **Node.js >= 22** (built-in `node:sqlite`, `fetch`, `node:http` — no `npm install`).
+Requires **Node.js >= 22.13** (built-in `node:sqlite`, `fetch`, `node:http` — no `npm install`).
 
 ```bash
 npm start            # server + background scheduler at http://localhost:3456

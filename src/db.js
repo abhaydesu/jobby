@@ -44,6 +44,10 @@ export function initDb(dbPath = process.env.JOBBY_DB_PATH || DEFAULT_DB_PATH) {
   db.exec('PRAGMA journal_mode = WAL;');
   db.exec('PRAGMA synchronous = NORMAL;');
   db.exec('PRAGMA foreign_keys = ON;');
+  // Wait instead of failing with "database is locked" when another process (antivirus, sync client, a
+  // second Jobby) briefly holds the file — common on Windows. Cap the WAL left on disk after checkpoints.
+  db.exec('PRAGMA busy_timeout = 10000;');
+  db.exec('PRAGMA journal_size_limit = 67108864;');
 
   db.exec(`
     CREATE TABLE IF NOT EXISTS profile (
@@ -213,6 +217,12 @@ export function initDb(dbPath = process.env.JOBBY_DB_PATH || DEFAULT_DB_PATH) {
   if (!jobCols.includes('contacts')) {
     db.exec("ALTER TABLE jobs ADD COLUMN contacts TEXT NOT NULL DEFAULT '[]'");
   }
+  // jobs_fts.job_id is UNINDEXED, so "DELETE FROM jobs_fts WHERE job_id = ?" scans the whole index
+  // (~1.5 s on a 35k-job DB) and froze the server during scrapes. Each job stores its FTS rowid instead.
+  if (!jobCols.includes('fts_rowid')) {
+    db.exec('ALTER TABLE jobs ADD COLUMN fts_rowid INTEGER');
+    migrateFtsRowids(db);
+  }
   // Geographic eligibility tier, mirrored out of match_breakdown by triggers so every write path
   // stays consistent. A real (not generated) column so the feed index can be fully covering.
   if (!jobCols.includes('location_tier')) {
@@ -324,6 +334,38 @@ export function initDb(dbPath = process.env.JOBBY_DB_PATH || DEFAULT_DB_PATH) {
   }
 
   return db;
+}
+
+const SKILLS_TEXT_SQL = "COALESCE((SELECT group_concat(value, ' ') FROM json_each(jobs.skills)), '')";
+
+// One-time: link every job to its FTS row in a single pass, drop duplicate/orphan FTS rows, index any job missing one.
+function migrateFtsRowids(db) {
+  db.exec('BEGIN IMMEDIATE');
+  try {
+    db.exec(`
+      CREATE TEMP TABLE fts_map AS SELECT job_id, MAX(rowid) AS r FROM jobs_fts GROUP BY job_id;
+      CREATE UNIQUE INDEX temp.idx_fts_map_job ON fts_map(job_id);
+      UPDATE jobs SET fts_rowid = (SELECT r FROM fts_map WHERE fts_map.job_id = jobs.id);
+      DROP TABLE temp.fts_map;
+      DELETE FROM jobs_fts WHERE rowid NOT IN (SELECT fts_rowid FROM jobs WHERE fts_rowid IS NOT NULL);
+    `);
+    const missing = db.prepare(`SELECT id, title, company, location, ${SKILLS_TEXT_SQL} AS skills_text, description_text FROM jobs WHERE fts_rowid IS NULL`).all();
+    const ins = db.prepare('INSERT INTO jobs_fts (job_id, title, company, location, skills_text, description_text) VALUES (?, ?, ?, ?, ?, ?)');
+    const link = db.prepare('UPDATE jobs SET fts_rowid = ? WHERE id = ?');
+    for (const m of missing) {
+      const { lastInsertRowid } = ins.run(m.id, m.title, m.company, m.location || '', m.skills_text, m.description_text || '');
+      link.run(lastInsertRowid, m.id);
+    }
+    db.exec('COMMIT');
+  } catch (err) {
+    db.exec('ROLLBACK');
+    throw err;
+  }
+}
+
+// Removes FTS rows for jobs matching a WHERE clause on `jobs`; call before deleting those jobs.
+export function deleteJobsFtsWhere(db, whereSql, ...params) {
+  db.prepare(`DELETE FROM jobs_fts WHERE rowid IN (SELECT fts_rowid FROM jobs WHERE fts_rowid IS NOT NULL AND (${whereSql}))`).run(...params);
 }
 
 export function getSetting(db, key, fallback = null) {
@@ -986,10 +1028,17 @@ export function upsertJobsBatch(db, normalizedJobs, sourceId) {
       apply_url = excluded.apply_url,
       seen_at = excluded.seen_at
   `);
-  const deleteFts = db.prepare('DELETE FROM jobs_fts WHERE job_id = ?');
-  const insertFts = db.prepare(
+  const deleteFts = db.prepare('DELETE FROM jobs_fts WHERE rowid = (SELECT fts_rowid FROM jobs WHERE id = ?)');
+  const insertFtsStmt = db.prepare(
     'INSERT INTO jobs_fts (job_id, title, company, location, skills_text, description_text) VALUES (?, ?, ?, ?, ?, ?)'
   );
+  const linkFts = db.prepare('UPDATE jobs SET fts_rowid = ? WHERE id = ?');
+  const insertFts = {
+    run(jobId, ...rest) {
+      const { lastInsertRowid } = insertFtsStmt.run(jobId, ...rest);
+      linkFts.run(lastInsertRowid, jobId);
+    },
+  };
 
   db.exec('BEGIN IMMEDIATE');
   try {

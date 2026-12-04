@@ -20,6 +20,7 @@ import {
   CLASSIFIER_VERSION,
   upsertJobsBatch,
   syncFresherProfileAndReclassify,
+  deleteJobsFtsWhere,
 } from './db.js';
 import { parseResumeText } from './matcher.js';
 import { seedDefaultSources, hydrateSourceRow } from './scrapers/index.js';
@@ -544,7 +545,7 @@ export function createApp({ dbPath } = {}) {
           return sendJson(res, 200, { source: hydrateSourceRow(updated) });
         }
         if (method === 'DELETE') {
-          db.prepare('DELETE FROM jobs_fts WHERE job_id IN (SELECT id FROM jobs WHERE source_id = ?)').run(sourceId);
+          deleteJobsFtsWhere(db, 'source_id = ?', sourceId);
           db.prepare('DELETE FROM jobs WHERE source_id = ?').run(sourceId);
           db.prepare('DELETE FROM sources WHERE id = ?').run(sourceId);
           return sendJson(res, 200, { deleted: sourceId });
@@ -603,13 +604,13 @@ export function createApp({ dbPath } = {}) {
         if (fs.existsSync(filePath) && fs.statSync(filePath).isFile()) {
           const ext = path.extname(filePath).toLowerCase();
           res.writeHead(200, { 'Content-Type': MIME_TYPES[ext] || 'application/octet-stream' });
-          return fs.createReadStream(filePath).pipe(res);
+          return fs.createReadStream(filePath).on('error', () => res.destroy()).pipe(res);
         }
         // Fallback to index.html for SPA paths
         const indexPath = path.join(PUBLIC_DIR, 'index.html');
         if (fs.existsSync(indexPath)) {
           res.writeHead(200, { 'Content-Type': 'text/html; charset=utf-8' });
-          return fs.createReadStream(indexPath).pipe(res);
+          return fs.createReadStream(indexPath).on('error', () => res.destroy()).pipe(res);
         }
       }
 
@@ -623,10 +624,16 @@ export function createApp({ dbPath } = {}) {
   return { db, scheduler, server };
 }
 
-// CLI Entrypoint
-const isDirectMain = process.argv[1] && path.resolve(process.argv[1]) === fileURLToPath(import.meta.url);
-if (isDirectMain) {
-  const args = process.argv.slice(2);
+// CLI Entrypoint (src/cli.js checks the Node version first, then calls main)
+export async function main(args = process.argv.slice(2)) {
+  // A stray rejection or exception inside one scraper must not take the whole server down
+  process.on('unhandledRejection', (err) => {
+    console.error('[Unhandled Rejection]', err?.stack || err);
+  });
+  process.on('uncaughtException', (err) => {
+    console.error('[Uncaught Exception]', err?.stack || err);
+  });
+
   if (args.includes('--scrape-once')) {
     const { db, scheduler } = createApp();
     console.log('🚀 Jobby: Starting one-shot multi-tier scrape across all enabled sources...');
@@ -647,20 +654,60 @@ if (isDirectMain) {
     }
     db.close();
     process.exit(0);
-  } else {
-    const port = Number(process.env.PORT || 3456);
-    const { db, scheduler, server } = createApp();
-    scheduler.startDaemon();
-
-    server.listen(port, '127.0.0.1', () => {
-      console.log(`\n⚡ Jobby Job Board running at http://127.0.0.1:${port}`);
-      const countRow = db.prepare('SELECT COUNT(*) AS c FROM jobs WHERE is_active = 1').get();
-      if ((countRow?.c ?? 0) === 0 && process.env.JOBBY_NO_AUTO_SCRAPE !== '1') {
-        console.log('📡 Database is empty — kicking off initial multi-source scrape in background...');
-        scheduler.triggerScrape({ mode: 'all' }).catch((err) => {
-          console.error('[Initial Scrape Error]', err.message);
-        });
-      }
-    });
   }
+
+  const port = Number(process.env.PORT || 3456);
+  const { db, scheduler, server } = createApp();
+
+  // Close the DB on Ctrl+C so SQLite checkpoints its WAL instead of replaying it on the next start
+  let shuttingDown = false;
+  const shutdown = (signal) => {
+    if (shuttingDown) return;
+    shuttingDown = true;
+    console.log(`\n${signal} received, closing Jobby...`);
+    scheduler.stopDaemon();
+    server.close();
+    server.closeAllConnections?.();
+    try {
+      db.close();
+    } catch {}
+    process.exit(0);
+  };
+  for (const sig of ['SIGINT', 'SIGTERM', 'SIGBREAK', 'SIGHUP']) {
+    process.on(sig, () => shutdown(sig));
+  }
+
+  server.on('error', (err) => {
+    if (err.code === 'EADDRINUSE') {
+      console.error(`\n❌ Port ${port} is already in use (is Jobby already running in another terminal?).`);
+      console.error('   Close it, or pick another port: set PORT=4000 (cmd) / $env:PORT=4000 (PowerShell), then npm start.');
+    } else if (err.code === 'EACCES') {
+      console.error(`\n❌ Not allowed to listen on port ${port}. Windows often reserves port ranges (Hyper-V/WSL);`);
+      console.error('   check with: netsh interface ipv4 show excludedportrange protocol=tcp, then use another PORT.');
+    } else {
+      console.error('\n❌ Server error:', err);
+    }
+    try {
+      db.close();
+    } catch {}
+    process.exit(1);
+  });
+
+  server.listen(port, '127.0.0.1', () => {
+    console.log(`\n⚡ Jobby Job Board running at http://127.0.0.1:${port}`);
+    scheduler.startDaemon();
+    const countRow = db.prepare('SELECT COUNT(*) AS c FROM jobs WHERE is_active = 1').get();
+    if ((countRow?.c ?? 0) === 0 && process.env.JOBBY_NO_AUTO_SCRAPE !== '1') {
+      console.log('📡 Database is empty — kicking off initial multi-source scrape in background...');
+      scheduler.triggerScrape({ mode: 'all' }).catch((err) => {
+        console.error('[Initial Scrape Error]', err.message);
+      });
+    }
+  });
+}
+
+const isDirectMain =
+  process.argv[1] && path.resolve(process.argv[1]).toLowerCase() === fileURLToPath(import.meta.url).toLowerCase();
+if (isDirectMain) {
+  await main();
 }

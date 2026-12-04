@@ -15,7 +15,7 @@ import {
   classifyRoleCategory,
 } from '../src/nlp.js';
 import { scoreJobAgainstProfile, parseResumeText } from '../src/matcher.js';
-import { initDb, getProfile, updateProfile, upsertJobsBatch, queryJobs, recordSourceHealth, getSourcesHealth, getSourceCandidates, expireStaleJobs } from '../src/db.js';
+import { initDb, getProfile, updateProfile, upsertJobsBatch, queryJobs, deleteJobsFtsWhere, recordSourceHealth, getSourcesHealth, getSourceCandidates, expireStaleJobs } from '../src/db.js';
 import { normalizeJobPayload, fetchWithHardening, computeDedupeHash, normalizeCityAliases, canonicalizeApplyUrl } from '../src/scrapers/normalize.js';
 import { detectAtsFromText, extractJsonLdJobPostings } from '../src/scrapers/fingerprinter.js';
 import { resolveOffsiteAtsUrls, scanJobsForAtsCandidates, verifyPendingCandidates } from '../src/scrapers/autodiscover.js';
@@ -201,6 +201,37 @@ test('Fingerprinter: detects Greenhouse, Ashby, Lever, and Schema.org JobPosting
   assert.equal(ldJobs[0].title, 'Staff Distributed Systems Engineer');
   assert.equal(ldJobs[0].work_mode, 'remote');
   assert.equal(ldJobs[0].salary_min, 190000);
+});
+
+test('Database: FTS rows are tracked by rowid, so updates and deletes never full-scan the index', () => {
+  const db = initDb(':memory:');
+  const mk = (title, desc) =>
+    normalizeJobPayload({
+      sourceId: 'gh-fts',
+      sourceType: 'greenhouse',
+      externalId: '7',
+      title,
+      company: 'FtsCorp',
+      location: 'Bengaluru, India',
+      descriptionHtml: `<p>${desc}</p>`,
+      applyUrl: 'https://boards.greenhouse.io/ftscorp/jobs/7',
+    });
+  upsertJobsBatch(db, [mk('Software Engineer', 'React and Node.js')], 'gh-fts');
+  upsertJobsBatch(db, [mk('Software Engineer', 'React, Node.js and Kafka streaming pipelines')], 'gh-fts');
+
+  const ftsRows = db.prepare('SELECT rowid, job_id, description_text FROM jobs_fts').all();
+  assert.equal(ftsRows.length, 1, 'an update replaces the FTS row instead of adding a second one');
+  assert.match(ftsRows[0].description_text, /Kafka/);
+  const job = db.prepare('SELECT id, fts_rowid FROM jobs').get();
+  assert.equal(job.fts_rowid, ftsRows[0].rowid);
+  assert.equal(queryJobs(db, { q: 'kafka', seniority: 'all', roleCategory: 'all' }).jobs.length, 1);
+
+  const plan = db.prepare('EXPLAIN QUERY PLAN DELETE FROM jobs_fts WHERE rowid = (SELECT fts_rowid FROM jobs WHERE id = ?)').all('x');
+  assert.ok(plan.some((r) => /jobs_fts VIRTUAL TABLE INDEX 0:=/.test(r.detail)), 'FTS delete must be a rowid lookup');
+
+  deleteJobsFtsWhere(db, 'source_id = ?', 'gh-fts');
+  assert.equal(db.prepare('SELECT COUNT(*) AS c FROM jobs_fts').get().c, 0);
+  db.close();
 });
 
 test('Database: deduplication preserves CRM state and FTS5 search + profile rescoring work', () => {

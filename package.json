@@ -3,14 +3,14 @@
   "version": "1.0.0",
   "description": "Autonomous Multi-Source Job Board, Direct ATS Scraper & Profile Match Engine",
   "type": "module",
-  "main": "src/server.js",
+  "main": "src/cli.js",
   "scripts": {
-    "start": "node src/server.js",
-    "scrape": "node src/server.js --scrape-once",
+    "start": "node src/cli.js",
+    "scrape": "node src/cli.js --scrape-once",
     "test": "node --test test/jobby.test.js"
   },
   "engines": {
-    "node": ">=22.0.0"
+    "node": ">=22.13.0"
   },
   "license": "MIT"
 }
