@@ -23,8 +23,9 @@ import {
   deleteJobsFtsWhere,
   maybePruneDatabase,
   compactDatabaseOnce,
+  blockCompanyInProfile,
 } from './db.js';
-import { parseResumeText } from './matcher.js';
+import { parseResumeText, generateOutreachKit } from './matcher.js';
 import { seedDefaultSources, hydrateSourceRow } from './scrapers/index.js';
 import { normalizeJobPayload } from './scrapers/normalize.js';
 import { discoverCareerPage } from './scrapers/fingerprinter.js';
@@ -161,8 +162,10 @@ export function createApp({ dbPath } = {}) {
           seniority: sp.get('seniority') ?? '',
           lane: sp.get('lane') || '',
           roleCategory: sp.get('roleCategory') ?? 'tech',
+          specialization: sp.get('specialization') || '',
           batch: sp.get('batch') || '',
           locationPriority: sp.get('locationPriority') || '',
+          city: sp.get('city') || '',
           sourceType: sp.get('sourceType') || '',
           excludeSourceType: sp.get('excludeSourceType') || '',
           sourceId: sp.get('sourceId') || '',
@@ -174,6 +177,8 @@ export function createApp({ dbPath } = {}) {
           firstSeenHours: Number(sp.get('firstSeenHours') || 0),
           visaOnly: sp.get('visaOnly') === 'true' || sp.get('visaOnly') === '1',
           hasSalaryOnly: sp.get('hasSalaryOnly') === 'true' || sp.get('hasSalaryOnly') === '1',
+          directOnly: sp.get('directOnly') === 'true' || sp.get('directOnly') === '1',
+          hasContacts: sp.get('hasContacts') === 'true' || sp.get('hasContacts') === '1',
           hideDismissed: sp.get('hideDismissed') !== 'false',
           sortBy: sp.get('sortBy') || 'match',
           limit: Number(sp.get('limit') || 40),
@@ -183,6 +188,96 @@ export function createApp({ dbPath } = {}) {
         return sendJson(res, 200, result);
       }
 
+      // CSV Export (Pipeline / Startups / Feed)
+      if (method === 'GET' && pathname === '/api/export/csv') {
+        const sp = reqUrl.searchParams;
+        const scope = sp.get('scope') || 'pipeline';
+        let queryParams = { limit: 200, offset: 0, includeStats: false };
+        if (scope === 'pipeline') {
+          queryParams = {
+            ...queryParams,
+            seniority: 'all',
+            roleCategory: 'all',
+            locationPriority: 'all',
+            status: 'saved,applied,screen,interview,offer,rejected',
+            hideDismissed: false,
+            sortBy: 'match',
+          };
+        } else if (scope === 'startups') {
+          queryParams = {
+            ...queryParams,
+            lane: 'startups',
+            roleCategory: 'tech',
+            locationPriority: sp.get('locationPriority') || '',
+            sourceType: sp.get('sourceType') || '',
+            hasContacts: sp.get('hasContacts') === 'true' || sp.get('hasContacts') === '1',
+            q: sp.get('q') || '',
+            status: sp.get('status') || '',
+            hideDismissed: true,
+            sortBy: 'match',
+          };
+        } else {
+          queryParams = {
+            ...queryParams,
+            q: sp.get('q') || '',
+            lane: sp.get('lane') || '',
+            seniority: sp.get('seniority') ?? '',
+            roleCategory: sp.get('roleCategory') ?? 'tech',
+            specialization: sp.get('specialization') || '',
+            locationPriority: sp.get('locationPriority') || '',
+            city: sp.get('city') || '',
+            sourceType: sp.get('sourceType') || '',
+            excludeSourceType: sp.get('excludeSourceType') || '',
+            directOnly: sp.get('directOnly') === 'true' || sp.get('directOnly') === '1',
+            hasContacts: sp.get('hasContacts') === 'true' || sp.get('hasContacts') === '1',
+            maxAgeDays: Number(sp.get('maxAgeDays') || 0),
+            sortBy: sp.get('sortBy') || 'match',
+          };
+        }
+        const { jobs } = queryJobs(db, queryParams);
+        const csvCell = (val) => {
+          let s = String(val ?? '').replace(/\r?\n/g, ' ').trim();
+          if (/^[=+\-@]/.test(s)) s = `'${s}`;
+          return `"${s.replace(/"/g, '""')}"`;
+        };
+        const header = ['Company', 'Title', 'Location', 'Work Mode', 'Level', 'Specialization', 'Match Score', 'Pay', 'Source', 'Direct ATS', 'Status', 'Applied At', 'Contacts', 'Apply URL', 'Notes'];
+        const lines = [header.map(csvCell).join(',')];
+        for (const j of jobs) {
+          const contactsStr = (j.contacts || [])
+            .map((c) => `${c.name}${c.role ? ` (${c.role})` : ''}: ${String(c.url || '').replace(/^mailto:/i, '')}`)
+            .join(' | ');
+          const payStr = j.salary_raw || (j.salary_min ? `${j.salary_currency} ${j.salary_min}-${j.salary_max || j.salary_min}` : '');
+          lines.push(
+            [
+              j.company,
+              j.title,
+              j.location,
+              j.work_mode,
+              j.seniority,
+              j.match_breakdown?.specialization || '',
+              j.match_score,
+              payStr,
+              j.source_type,
+              j.is_direct_ats ? 'Yes' : 'No',
+              j.status,
+              j.applied_at || '',
+              contactsStr,
+              j.apply_url,
+              j.user_notes || '',
+            ]
+              .map(csvCell)
+              .join(',')
+          );
+        }
+        const filename = `jobby-${scope}-${new Date().toISOString().slice(0, 10)}.csv`;
+        res.writeHead(200, {
+          'Content-Type': 'text/csv; charset=utf-8',
+          'Content-Disposition': `attachment; filename="${filename}"`,
+          'Cache-Control': 'no-store',
+        });
+        return res.end(lines.join('\n'));
+      }
+
       // Single Job Detail
       const jobMatch = /^\/api\/jobs\/([^/]+)$/.exec(pathname);
       if (jobMatch) {
@@ -190,7 +285,8 @@ export function createApp({ dbPath } = {}) {
         if (method === 'GET') {
           const job = getJobById(db, jobId);
           if (!job) return sendJson(res, 404, { error: 'Job not found' });
-          return sendJson(res, 200, { job });
+          const outreach = generateOutreachKit(job, getProfile(db));
+          return sendJson(res, 200, { job, outreach });
         }
         if (method === 'PATCH') {
           const body = await readJsonBody(req);
@@ -213,6 +309,14 @@ export function createApp({ dbPath } = {}) {
           const updated = updateProfile(db, body);
           return sendJson(res, 200, { profile: updated });
         }
+      }
+
+      if (method === 'POST' && pathname === '/api/profile/block-company') {
+        const body = await readJsonBody(req);
+        const companyName = String(body.company || '').trim();
+        if (!companyName) return sendJson(res, 400, { error: 'company is required' });
+        const result = blockCompanyInProfile(db, companyName);
+        return sendJson(res, 200, result);
       }
 
       if (method === 'POST' && pathname === '/api/profile/parse-resume') {

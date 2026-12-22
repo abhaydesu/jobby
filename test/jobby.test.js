@@ -15,9 +15,10 @@ import {
   extractVisaSponsorship,
   classifyLocationTier,
   classifyRoleCategory,
+  classifySpecialization,
 } from '../src/nlp.js';
-import { scoreJobAgainstProfile, parseResumeText } from '../src/matcher.js';
-import { initDb, getProfile, updateProfile, upsertJobsBatch, queryJobs, deleteJobsFtsWhere, buildConfigForAts, pruneDatabase, maybePruneDatabase, compactDatabaseOnce, getAlertableJobs, recordSourceHealth, getSourcesHealth, getSourceCandidates, expireStaleJobs } from '../src/db.js';
+import { scoreJobAgainstProfile, parseResumeText, generateOutreachKit } from '../src/matcher.js';
+import { initDb, getProfile, updateProfile, upsertJobsBatch, queryJobs, deleteJobsFtsWhere, buildConfigForAts, pruneDatabase, maybePruneDatabase, compactDatabaseOnce, getAlertableJobs, recordSourceHealth, getSourcesHealth, getSourceCandidates, expireStaleJobs, blockCompanyInProfile } from '../src/db.js';
 import { normalizeJobPayload, fetchWithHardening, computeDedupeHash, normalizeCityAliases, canonicalizeApplyUrl } from '../src/scrapers/normalize.js';
 import { detectAtsFromText, detectAllAtsFromText, extractJsonLdJobPostings } from '../src/scrapers/fingerprinter.js';
 import { resolveOffsiteAtsUrls, scanJobsForAtsCandidates, verifyPendingCandidates } from '../src/scrapers/autodiscover.js';
@@ -1632,4 +1633,136 @@ test('HN Who is hiring: header in <p>, roles named in the body, non-posts skippe
   assert.equal(post('I am website developer , pls hire me, pls check my website'), null);
   assert.equal(post('Interesting to see that two-thirds of the companies have some AI angle'), null);
   assert.deepEqual(extractHnRoles('We are hiring a Senior Backend Engineer and two Junior Developers. NYC. Engineers welcome.'), ['Junior Developer', 'Senior Backend Engineer']);
+});
+
+test('Internshala separation, specialization/city/directATS/contact filters, outreach kit, block company & CSV export', async () => {
+  // 1. Specialization classifier
+  assert.equal(classifySpecialization('Frontend Engineer Intern', 'Engineering', 'React TypeScript'), 'frontend');
+  assert.equal(classifySpecialization('Backend Engineer (New Grad)', 'Engineering', 'Go PostgreSQL'), 'backend');
+  assert.equal(classifySpecialization('Full-Stack Software Engineer', '', 'React Node.js'), 'fullstack');
+  assert.equal(classifySpecialization('AI / Machine Learning Intern', 'AI', 'PyTorch LLMs'), 'ai_ml');
+  assert.equal(classifySpecialization('Data Engineer Intern', '', 'Airflow Spark SQL'), 'data');
+  assert.equal(classifySpecialization('QA Automation Intern', '', 'Playwright Cypress'), 'qa');
+  assert.equal(classifySpecialization('Flutter Mobile Developer Intern', '', 'Flutter Dart'), 'mobile');
+  assert.equal(classifySpecialization('DevOps Engineer Intern', '', 'Docker Kubernetes AWS'), 'devops_sec');
+
+  const { db, server } = createApp({ dbPath: ':memory:' });
+  await new Promise((resolve) => server.listen(0, '127.0.0.1', resolve));
+  const baseUrl = `http://127.0.0.1:${server.address().port}`;
+
+  try {
+    const isJob = normalizeJobPayload({
+      sourceId: 'india-internshala',
+      sourceType: 'internshala',
+      externalId: 'is-101',
+      title: 'Web Development Intern',
+      company: 'SmallShop',
+      location: 'Bengaluru, India',
+      descriptionText: 'React, Node.js, HTML/CSS. Stipend ₹10,000/month.',
+      applyUrl: 'https://internshala.com/internship/detail/is-101',
+    });
+    const atsJob = normalizeJobPayload({
+      sourceId: 'gh-razorpay',
+      sourceType: 'greenhouse',
+      externalId: 'REQ-4242',
+      title: 'Backend Engineer Intern',
+      company: 'Razorpay',
+      location: 'Hyderabad, India',
+      descriptionText: 'Build Go, PostgreSQL, Redis, Kubernetes APIs. 0-1 years experience. CTC: 14-18 LPA.',
+      applyUrl: 'https://boards.greenhouse.io/razorpay/jobs/4242',
+    });
+    const ycJob = normalizeJobPayload({
+      sourceId: 'agg-yc-jobs',
+      sourceType: 'yc',
+      externalId: 'yc-77',
+      title: 'Full-Stack Software Engineer',
+      company: 'AcmeAI',
+      location: 'Gurugram, India',
+      explicitSeniority: 'junior',
+      descriptionText: 'TypeScript, React, Node.js, LLMs. Open to new grads.',
+      applyUrl: 'https://www.ycombinator.com/companies/acmeai/jobs/77',
+      contacts: [
+        { name: 'Priya Nair', role: 'Co-Founder & CTO', url: 'https://linkedin.com/in/priya', kind: 'linkedin' },
+        { name: 'founders@acmeai.dev', role: 'Hiring email', url: 'mailto:founders@acmeai.dev', kind: 'email' },
+      ],
+    });
+
+    const { newIds } = upsertJobsBatch(db, [isJob, atsJob, ycJob], 'gh-razorpay');
+
+    // Alerts must skip Internshala
+    const alertable = getAlertableJobs(db, newIds, 0);
+    assert.ok(!alertable.some((j) => j.company === 'SmallShop'), 'Internshala roles never fire desktop alerts');
+    assert.ok(alertable.some((j) => j.company === 'Razorpay'));
+
+    // Main feed with Internshala excluded: stats reflect non-Internshala feed AND expose internshalaCount
+    const feedRes = queryJobs(db, { excludeSourceType: 'internshala,internshala_email' });
+    assert.equal(feedRes.total, 2);
+    assert.ok(feedRes.jobs.every((j) => j.source_type !== 'internshala'));
+    assert.equal(feedRes.stats.totalActive, 2);
+    assert.equal(feedRes.stats.internshalaCount, 1);
+    assert.equal(feedRes.stats.directAtsCount, 1);
+    assert.ok(feedRes.facets.specializations.some((s) => s.spec === 'backend' && s.count === 1));
+
+    // Dedicated Internshala lane returns only Internshala jobs
+    const isLane = queryJobs(db, { lane: 'internshala' });
+    assert.equal(isLane.total, 1);
+    assert.equal(isLane.jobs[0].source_type, 'internshala');
+
+    // Direct Careers (ATS), City Hub, Specialization, and Direct Contact filters
+    const directRes = queryJobs(db, { directOnly: true });
+    assert.equal(directRes.total, 1);
+    assert.equal(directRes.jobs[0].company, 'Razorpay');
+    assert.equal(directRes.jobs[0].is_direct_ats, true);
+
+    assert.equal(queryJobs(db, { city: 'hyderabad' }).total, 1);
+    assert.equal(queryJobs(db, { city: 'delhi_ncr' }).jobs[0].company, 'AcmeAI');
+    assert.equal(queryJobs(db, { specialization: 'backend', excludeSourceType: 'internshala,internshala_email' }).jobs[0].company, 'Razorpay');
+    assert.equal(queryJobs(db, { hasContacts: true }).jobs[0].company, 'AcmeAI');
+
+    // Outreach & Prep kit via function & HTTP GET /api/jobs/:id
+    const detail = await fetch(`${baseUrl}/api/jobs/${encodeURIComponent(ycJob.id)}`).then((r) => r.json());
+    assert.ok(detail.outreach);
+    assert.equal(detail.outreach.directEmail, 'founders@acmeai.dev');
+    assert.match(detail.outreach.drafts.coldEmail.body, /Hi Priya,/);
+    assert.match(detail.outreach.drafts.coldEmail.mailtoUrl, /^mailto:founders%40acmeai\.dev/);
+    assert.equal(detail.outreach.referralLinks.length, 3);
+    assert.ok(detail.outreach.interviewPrep.length >= 2);
+    assert.ok(detail.outreach.atsCoverage.coveragePct > 0);
+
+    const atsDetail = generateOutreachKit(detail.job.company === 'Razorpay' ? detail.job : atsJob, getProfile(db));
+    assert.equal(atsDetail.jobId, 'REQ-4242');
+
+    // CSV export (Startups & Pipeline)
+    await fetch(`${baseUrl}/api/jobs/${encodeURIComponent(atsJob.id)}`, {
+      method: 'PATCH',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ status: 'applied' }),
+    });
+    const csvRes = await fetch(`${baseUrl}/api/export/csv?scope=pipeline`);
+    assert.equal(csvRes.status, 200);
+    assert.match(csvRes.headers.get('content-type') || '', /text\/csv/);
+    const csvText = await csvRes.text();
+    assert.match(csvText, /"Company","Title"/);
+    assert.match(csvText, /"Razorpay","Backend Engineer Intern"/);
+
+    // Block company adds to excluded_companies and dismisses active 'new' roles
+    const blockRes = await fetch(`${baseUrl}/api/profile/block-company`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ company: 'SmallShop' }),
+    }).then((r) => r.json());
+    assert.equal(blockRes.dismissedCount, 1);
+    assert.ok(blockRes.profile.excluded_companies.includes('SmallShop'));
+    assert.equal(queryJobs(db, { lane: 'internshala' }).total, 0);
+
+    // Scraping one source must not expire jobs belonging to other sources not yet scraped
+    const oldIso = new Date(Date.now() - 20 * 86400 * 1000).toISOString();
+    db.prepare('UPDATE jobs SET last_seen_at = ? WHERE external_id = ?').run(oldIso, 'yc-77');
+    upsertJobsBatch(db, [atsJob], 'gh-razorpay');
+    const ycStillActive = db.prepare("SELECT is_active FROM jobs WHERE external_id = 'yc-77'").get();
+    assert.equal(ycStillActive.is_active, 1, 'other sources stay active until they are scraped');
+  } finally {
+    await new Promise((resolve) => server.close(resolve));
+    db.close();
+  }
 });

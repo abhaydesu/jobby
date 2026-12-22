@@ -18,14 +18,18 @@ Auto-discovery mines ATS links out of India-reachable postings and only promotes
 
 ## What it does with them
 
+- **Internshala separated by default** — Internshala listings live in their own dedicated **Internshala** tab (and are excluded from the main Feed, Fresh Drops, and desktop alerts by default) so direct ATS and startup openings aren't drowned out; you can still re-include Internshala in the Feed via the Source picker anytime.
+- **Direct Careers (ATS) & freshness hygiene** — 1-click filter for official company career pages (`Direct ATS`), `Fresh (≤20d)` filter, and `20d+ · Verify` aging badges to avoid ghost listings.
+- **Specializations & Indian City Hubs** — live-counted specialization pills (Full-Stack, Backend, Frontend, AI/ML, Data, DevOps, Mobile, QA, Embedded, Product) and city-level filtering (Bengaluru, Hyderabad, Pune, Mumbai, Delhi NCR, Chennai, etc.).
 - **Location eligibility** — every job gets a tier: `bangalore`, `india`, `remote` (open to India), `remote_restricted` ("Remote – US"), `abroad`, `unknown`. The feed shows only the reachable ones by default; "Abroad" is one click away.
 - **Seniority & role filtering** — intern/junior and tech roles by default; parses "0–1 years", "SDE 1", "fresher", batch/CGPA eligibility.
-- **Ranking** — explainable 100-point match (title, skills, location, pay, experience) with small tie-breaker bonuses, so scores spread out instead of piling up at 100.
-- **Only real pay** — salary/stipend is shown only when the posting states it (incl. ₹ monthly stipends, LPA, and lakh-format CTC). No synthetic estimates.
+- **Ranking & Resume ATS check** — explainable 100-point match (`Strong Fit` / `Good Fit` / `Stretch`) plus JD keyword coverage % and 1-click copy of missing keywords.
+- **Only real pay** — salary/stipend is shown only when the posting states it (`₹X–Y LPA` for Indian full-time roles with estimated take-home tooltip, `₹Xk/mo` for internships). No synthetic estimates.
+- **Outreach & Prep kit** — every job drawer includes a Job/Req ID copy button, LinkedIn People referral/recruiter/founder finder links for that company, personalized Cold Email / Referral DM / Follow-Up drafts (`mailto:` ready), and a role-specific interview prep checklist.
 - **Fresh Drops** — newest discoveries first; applying in the first few days matters.
-- **Startups** — YC / HN roles shown regardless of listed location (India first), with founder / poster contacts for direct outreach.
+- **Startups** — YC / HN roles regardless of listed location (India first), filterable by YC vs HN and direct contact/email, with CSV export.
 - **"+ Maybe"** — roles that never state an experience level are kept as `unknown` instead of assumed mid-level; one click adds them to the feed.
-- **Tracking** — save / applied / interview / dismissed with notes, so you never re-apply or re-read.
+- **Tracking & Pipeline** — save / applied / interview / dismissed with notes, 5+ day follow-up reminders, company blocking, and CSV export.
 
 ## Quick Start
 

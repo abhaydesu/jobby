@@ -1,7 +1,16 @@
 // 100-Point Multi-Dimensional Profile Matching Engine,
 // Resume Text Parser & Job Tailoring Generator
 
-import { extractSkills, extractExperience, extractEligibility, extractWorkMode, classifyLocationTier, classifyRoleCategory, SKILL_TAXONOMY } from './nlp.js';
+import {
+  extractSkills,
+  extractExperience,
+  extractEligibility,
+  extractWorkMode,
+  classifyLocationTier,
+  classifyRoleCategory,
+  classifySpecialization,
+  SKILL_TAXONOMY,
+} from './nlp.js';
 
 const CANONICAL_SKILL_RX = new Map(SKILL_TAXONOMY.map(([name, , rx]) => [name.toLowerCase(), rx]));
 
@@ -52,6 +61,7 @@ export function scoreJobAgainstProfile(job, profile) {
   const jobSkillsLower = new Set(jobSkills.map((s) => s.toLowerCase()));
   const jobDescRaw = String(job.description_text || '');
   const roleCategory = job.role_category || classifyRoleCategory(jobTitle, job.department, jobDescRaw);
+  const specialization = job.specialization || classifySpecialization(jobTitle, job.department, jobDescRaw);
 
   // 1. Title & Role Alignment
   const targetTitles = Array.isArray(profile?.target_titles) ? profile.target_titles : [];
@@ -332,12 +342,15 @@ export function scoreJobAgainstProfile(job, profile) {
   const salaryBasis = job.salary_basis || (job.is_salary_estimated ? 'Market estimate' : job.salary_min ? 'Listed in job post' : '');
 
   const finalScore = Math.max(0, Math.min(100, Math.round(rawScore + bonusPts)));
+  const fitTier = finalScore >= 80 ? 'strong' : finalScore >= 65 ? 'good' : finalScore >= 50 ? 'stretch' : 'low';
 
   return {
     score: finalScore,
     breakdown: {
       locationTier,
       roleCategory,
+      specialization,
+      fitTier,
       eligibility: {
         ...eligibility,
         fit: eligibilityFit,
@@ -411,5 +424,190 @@ export function parseResumeText(resumeText = '') {
     target_titles: Array.from(inferredTitles),
     preferred_seniority: preferredSeniority,
     work_modes: mode === 'onsite' ? ['hybrid', 'onsite'] : ['remote', 'hybrid'],
+  };
+}
+
+function extractReadableJobId(job = {}) {
+  const ext = String(job.external_id || '').trim();
+  const desc = String(job.description_text || '');
+  const reqMatch = /\b(?:job\s*id|req(?:uisition)?\s*(?:id|#)|reference\s*(?:id|#))\s*[:#-]?\s*([A-Z0-9][A-Z0-9_-]{2,20})\b/i.exec(desc);
+  if (reqMatch) return reqMatch[1];
+  if (ext && !/^https?:\/\//i.test(ext) && ext.length <= 28 && !/\s/.test(ext)) {
+    return ext;
+  }
+  const url = String(job.apply_url || '');
+  const urlId = /(?:jobs|positions|view|jobdetails|Careers)\/([A-Za-z0-9_-]{4,24})/i.exec(url);
+  return urlId ? urlId[1] : '';
+}
+
+function extractResumeHighlight(resumeText = '', matchedSkills = []) {
+  const lines = String(resumeText || '')
+    .split(/\n+/)
+    .map((l) => l.replace(/^[\s•\-*–—]+/, '').trim())
+    .filter((l) => l.length >= 28 && l.length <= 220 && !/^(education|skills|experience|projects|contact|summary|certifications)$/i.test(l));
+  if (!lines.length) return '';
+  const lowerSkills = matchedSkills.map((s) => s.toLowerCase());
+  const scored = lines
+    .map((line) => {
+      const l = line.toLowerCase();
+      let pts = 0;
+      for (const sk of lowerSkills) if (l.includes(sk)) pts += 2;
+      if (/\b(built|designed|developed|shipped|architected|implemented|reduced|improved|scaled|created|deployed)\b/i.test(line)) pts += 2;
+      if (/\d+%|\d+x|\d+\+/.test(line)) pts += 1;
+      return { line, pts };
+    })
+    .sort((a, b) => b.pts - a.pts);
+  return scored[0]?.pts > 0 ? scored[0].line : '';
+}
+
+const PREP_TOPIC_MAP = [
+  { rx: /\b(react|next\.?js|vue|angular|frontend|front-end)\b/i, tip: 'Frontend fundamentals: component state & rendering lifecycle, async data fetching, performance optimization, and building a small UI widget live.' },
+  { rx: /\b(typescript|javascript)\b/i, tip: 'JS/TS internals: closures, event loop / microtasks, promises & async error handling, and TypeScript generics / type narrowing.' },
+  { rx: /\b(node\.?js|express|nestjs|fastapi|django|spring|backend|rest\s+api|graphql)\b/i, tip: 'Backend & API design: REST/GraphQL contract design, auth (JWT/OAuth), pagination, rate limiting, and error handling.' },
+  { rx: /\b(postgres|mysql|sql|mongodb|redis|clickhouse|dynamodb)\b/i, tip: 'Data & storage: indexing & query plans, SQL joins/window functions, schema modeling, and Redis caching trade-offs.' },
+  { rx: /\b(llms?|rag|ai\s+agents?|pytorch|machine\s+learning|nlp|langchain)\b/i, tip: 'Applied AI/ML: prompt & eval design, RAG chunking/retrieval quality, latency/cost trade-offs, and debugging failure modes.' },
+  { rx: /\b(docker|kubernetes|aws|gcp|azure|terraform|ci\/cd|linux|devops)\b/i, tip: 'Infra & deployment: containerizing services with Docker, CI/CD pipelines, cloud networking basics, and debugging production logs.' },
+  { rx: /\b(distributed\s+systems|kafka|microservices|grpc|websockets)\b/i, tip: 'Systems fundamentals: idempotency, retries/backoff, message queues, horizontal scaling, and basic high-level design.' },
+  { rx: /\b(qa|testing|playwright|cypress|selenium|jest)\b/i, tip: 'Testing & quality: test pyramid, writing deterministic integration/E2E tests, edge-case identification, and bug reproduction.' },
+  { rx: /\b(android|ios|flutter|react\s+native|kotlin|swift)\b/i, tip: 'Mobile engineering: app lifecycle, offline storage/caching, state management, and smooth list/animation performance.' },
+];
+
+/**
+ * Generates an actionable outreach, referral, ATS keyword-gap, and interview prep kit for any job.
+ * Runs completely locally from stored job + profile data (no external API calls).
+ */
+export function generateOutreachKit(job = {}, profile = {}) {
+  const bd = job.match_breakdown || {};
+  const matched = [...(bd.matchedPrimary || []), ...(bd.matchedSecondary || [])];
+  const missing = bd.missingJobSkills || [];
+  const jobSkills = Array.isArray(job.skills) ? job.skills : [];
+  const totalJobSkills = jobSkills.length;
+  const matchedCount = totalJobSkills > 0 ? Math.max(0, totalJobSkills - missing.length) : matched.length;
+  const coveragePct = totalJobSkills > 0 ? Math.min(100, Math.round((matchedCount / totalJobSkills) * 100)) : null;
+
+  const contacts = Array.isArray(job.contacts) ? job.contacts : [];
+  const emailContact = contacts.find((c) => c.kind === 'email' || /^mailto:/i.test(c.url || ''));
+  const directEmail = emailContact ? String(emailContact.url || emailContact.name || '').replace(/^mailto:/i, '').trim() : '';
+  const primaryContact =
+    contacts.find((c) => c.kind === 'linkedin' || c.kind === 'email') ||
+    contacts.find((c) => c.kind !== 'web') ||
+    null;
+
+  const candidateName =
+    profile?.name && !/^final-year student profile$/i.test(profile.name.trim()) ? profile.name.trim() : '[Your Name]';
+  const candidateHeadline = profile?.headline || 'final-year CS student & software engineer';
+  const company = String(job.company || 'your team').trim();
+  const title = String(job.title || 'Software Engineer').trim();
+  const jobId = extractReadableJobId(job);
+  const topStack = (matched.length ? matched : (profile?.primary_skills || [])).slice(0, 4).join(', ');
+  const highlight = extractResumeHighlight(profile?.resume_text || '', matched);
+
+  const greetingName =
+    primaryContact && primaryContact.kind !== 'email' && primaryContact.kind !== 'hn' && primaryContact.name
+      ? primaryContact.name.split(/\s+/)[0]
+      : '';
+  const salutation = greetingName ? `Hi ${greetingName},` : `Hi ${company} team,`;
+  const idRef = jobId ? ` (Job ID: ${jobId})` : '';
+
+  const coldSubject = `${title} at ${company} — ${candidateName}`;
+  const coldLines = [
+    salutation,
+    '',
+    `I came across the ${title} opening${idRef} at ${company} and wanted to reach out directly.`,
+    topStack
+      ? `I'm a ${candidateHeadline.toLowerCase()} working primarily with ${topStack}.`
+      : `I'm a ${candidateHeadline.toLowerCase()} excited about what ${company} is building.`,
+    highlight ? `Recently, I ${highlight.charAt(0).toLowerCase()}${highlight.slice(1).replace(/\.$/, '')}.` : '',
+    `I'd love to share my resume/GitHub and briefly chat if my background looks relevant for the role.`,
+    '',
+    `Best,`,
+    candidateName,
+  ].filter((l, i, arr) => l !== '' || (i > 0 && arr[i - 1] !== ''));
+  const coldBody = coldLines.join('\n');
+
+  const referralBody = [
+    `Hi [Name],`,
+    '',
+    `Hope you're doing well! I noticed ${company} is hiring for ${title}${idRef} and my background in ${topStack || 'software engineering'} aligns closely with the stack.`,
+    highlight ? `Quick highlight: ${highlight}` : '',
+    `Would you be open to referring me or pointing me to the right person on the team? Here's the role link: ${job.apply_url || '[Job Link]'}`,
+    '',
+    `Thanks a lot either way!`,
+    `— ${candidateName}`,
+  ]
+    .filter((l, i, arr) => l !== '' || (i > 0 && arr[i - 1] !== ''))
+    .join('\n');
+
+  const followUpSubject = `Following up: ${title} application — ${candidateName}`;
+  const followUpBody = [
+    salutation,
+    '',
+    `Following up on my application for the ${title}${idRef} role at ${company} submitted a few days ago.`,
+    topStack
+      ? `I remain very interested in the team — especially given the overlap with my work in ${topStack}.`
+      : `I remain very interested in contributing to the engineering team at ${company}.`,
+    `Happy to share any code samples or jump on a quick call whenever convenient.`,
+    '',
+    `Thanks,`,
+    candidateName,
+  ].join('\n');
+
+  const mailtoUrl = directEmail
+    ? `mailto:${encodeURIComponent(directEmail)}?subject=${encodeURIComponent(coldSubject)}&body=${encodeURIComponent(coldBody)}`
+    : '';
+
+  const companyQuery = company.replace(/\b(inc|llc|ltd|pvt|private|limited|technologies|tech)\b\.?/gi, '').trim() || company;
+  const referralLinks = [
+    {
+      label: `Engineers at ${companyQuery}`,
+      hint: 'Ask for an employee referral',
+      url: `https://www.linkedin.com/search/results/people/?keywords=${encodeURIComponent(`${companyQuery} Software Engineer`)}`,
+    },
+    {
+      label: `Recruiters at ${companyQuery}`,
+      hint: 'Reach TA / campus recruiting',
+      url: `https://www.linkedin.com/search/results/people/?keywords=${encodeURIComponent(`${companyQuery} Recruiter OR "Talent Acquisition"`)}`,
+    },
+    {
+      label: `Founders / EMs at ${companyQuery}`,
+      hint: 'Direct hiring-manager outreach',
+      url: `https://www.linkedin.com/search/results/people/?keywords=${encodeURIComponent(`${companyQuery} Founder OR CTO OR "Engineering Manager"`)}`,
+    },
+  ];
+
+  // Role-specific interview prep checklist
+  const prepText = `${title} ${jobSkills.join(' ')} ${String(job.description_text || '').slice(0, 1500)}`;
+  const interviewPrep = [];
+  if (job.seniority === 'intern' || job.seniority === 'junior') {
+    interviewPrep.push('Core DSA & problem solving: arrays, hash maps, trees/graphs, sliding window, and clean complexity analysis.');
+  }
+  for (const item of PREP_TOPIC_MAP) {
+    if (item.rx.test(prepText) && interviewPrep.length < 5) {
+      interviewPrep.push(item.tip);
+    }
+  }
+  if (missing.length > 0) {
+    interviewPrep.push(`Skill-gap brush-up: review fundamentals of ${missing.slice(0, 4).join(', ')} (listed in JD, missing from your profile).`);
+  }
+  interviewPrep.push(`Project deep-dive: prepare a 3-minute architecture walkthrough of your strongest ${topStack ? `(${topStack}) ` : ''}project and why you want to join ${company}.`);
+
+  return {
+    jobId,
+    directEmail,
+    primaryContact,
+    atsCoverage: {
+      matchedCount,
+      totalJobSkills,
+      coveragePct,
+      matched,
+      missing,
+    },
+    referralLinks,
+    drafts: {
+      coldEmail: { subject: coldSubject, body: coldBody, mailtoUrl },
+      referralDm: { body: referralBody },
+      followUp: { subject: followUpSubject, body: followUpBody },
+    },
+    interviewPrep,
   };
 }

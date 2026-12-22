@@ -4,10 +4,15 @@
 // discovered portals on ATS platforms Jobby can't parse). Each entry remembers when it was last checked.
 
 const CURATED = [
-  // Job boards
+  // Job boards & curated discovery tools
   { id: 'naukri', group: 'boards', name: 'Naukri', url: 'https://www.naukri.com/fresher-jobs', why: 'Private API. Tip: forward its job-alert emails to Import, or save jobs with the extension.' },
   { id: 'wellfound', group: 'boards', name: 'Wellfound', url: 'https://wellfound.com/role/l/software-engineer/india', why: 'Bot-protected, no API. Startup roles; alert emails can be imported.' },
   { id: 'unstop', group: 'boards', name: 'Unstop', url: 'https://unstop.com/jobs', why: 'Hiring challenges and off-campus drives for freshers; not integrated yet.' },
+  { id: 'rozgar', group: 'boards', name: 'Rozgar Jobs (BLR Freshers)', url: 'https://www.rozgarjobs.in/jobs/india/fresher-level/bengaluru', why: 'Daily-checked ≤20d Indian fresher roles straight from company career pages.' },
+  { id: 'carrerlift', group: 'boards', name: 'Carrerlift', url: 'https://www.carrerlift.in/jobs', why: 'Curated Indian internships, research roles, and entry-level openings.' },
+  { id: 'hiredmail', group: 'boards', name: 'Hiredmail (YC Emails)', url: 'https://gethiredmail.xyz/yc', why: 'Directory of verified YC hiring emails and team X handles for direct outreach.' },
+  { id: 'hiringrightnow', group: 'boards', name: 'Backdoor (HiringRightNow)', url: 'https://hiringrightnow.com/', why: 'Matches your profile to growing startups and drafts direct founder emails.' },
+  { id: 'svs', group: 'boards', name: 'SVS Recruiting', url: 'https://svsrecruiting.com/jobs', why: 'Boutique vetted startup engineering roles in India (mostly experienced, some early-career).' },
   { id: 'peerlist', group: 'boards', name: 'Peerlist', url: 'https://peerlist.io/jobs', why: 'Cloudflare bot challenge on every job page.' },
   { id: 'hirist', group: 'boards', name: 'Hirist', url: 'https://www.hirist.tech/', why: 'Captcha-protected API; mostly 1+ yrs roles, a few fresher ones.' },
 

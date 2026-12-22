@@ -16,15 +16,30 @@ const INDIA_COND_SQL = "(location_tier = 'india')";
 const ELIGIBLE_COND_SQL = "(location_tier IN ('bangalore', 'india', 'remote', 'unknown'))";
 const PRIORITY_ORDER_SQL = "CASE location_tier WHEN 'bangalore' THEN 1 WHEN 'remote' THEN 2 WHEN 'india' THEN 3 WHEN 'unknown' THEN 4 ELSE 5 END";
 // Bump whenever NLP/scoring logic changes so stored rows are re-derived on next startup.
-export const CLASSIFIER_VERSION = '2026-12-roles-v3';
+export const CLASSIFIER_VERSION = '2026-12-roles-v4';
 // Early-stage startup feeds: founders are often reachable directly and flexible on location/experience
 export const STARTUP_SOURCE_TYPES = ['yc', 'hackernews'];
+// Internshala is separated from the default main feed into its own dedicated view
+export const INTERNSHALA_SOURCE_TYPES = ['internshala', 'internshala_email'];
 // Contentless FTS5 index: no second copy of every description. Rows are removed with the classic 'delete'
 // command, which needs the exact values that were indexed (see ftsWriter). Not contentless_delete=1: its
 // tombstone writes leave sqlite3_last_insert_rowid() at internal ids above 2^53, and node:sqlite then throws
 // "Value is too large to be represented as a JavaScript number" on the connection's next .run().
 const FTS_OPTIONS = "content=''";
 const ROLE_CATEGORY_SQL = "COALESCE(json_extract(match_breakdown, '$.roleCategory'), 'tech')";
+const SPECIALIZATION_SQL = "COALESCE(json_extract(match_breakdown, '$.specialization'), 'general_swe')";
+
+const INDIAN_CITY_PATTERNS = {
+  bengaluru: ['%bangalore%', '%bengaluru%', '%blr%'],
+  hyderabad: ['%hyderabad%', '%secunderabad%'],
+  pune: ['%pune%'],
+  mumbai: ['%mumbai%', '%navi mumbai%', '%thane%'],
+  delhi_ncr: ['%delhi%', '%ncr%', '%gurgaon%', '%gurugram%', '%noida%', '%faridabad%', '%ghaziabad%'],
+  chennai: ['%chennai%'],
+  kolkata: ['%kolkata%'],
+  ahmedabad: ['%ahmedabad%', '%gandhinagar%'],
+  kochi: ['%kochi%', '%cochin%', '%ernakulam%'],
+};
 
 function aliasJobsSql(expr) {
   return expr.replace(/\b(location_tier|location|work_mode|match_breakdown)\b/g, 'j.$1');
@@ -960,6 +975,7 @@ export function hydrateJobRow(row, includeDescription = false) {
     applied_at: row.applied_at,
     also_on: Array.isArray(row.also_on) ? row.also_on : [],
     contacts: safeJsonParse(row.contacts, []),
+    is_direct_ats: TIER1_SOURCE_TYPES.has(row.source_type),
   };
   if (includeDescription) {
     out.description_html = row.description_html || '';
@@ -983,7 +999,7 @@ const FULL_SNAPSHOT_ATS = new Set([
   'pinpoint',
 ]);
 
-const TIER1_SOURCE_TYPES = new Set([
+export const TIER1_SOURCE_TYPES = new Set([
   'keka',
   'zohorecruit',
   'freshteam',
@@ -1066,8 +1082,14 @@ function formatAlsoOnLabel(sourceType, sourceName) {
   return String(sourceType || 'Other').replace(/_/g, ' ');
 }
 
-export function expireStaleJobs(db, maxAgeDays = 14) {
+export function expireStaleJobs(db, maxAgeDays = 14, sourceId = null) {
   const cutoffIso = new Date(Date.now() - Math.max(1, Number(maxAgeDays)) * 86400 * 1000).toISOString();
+  if (sourceId) {
+    const res = db
+      .prepare("UPDATE jobs SET is_active = 0 WHERE is_active = 1 AND status = 'new' AND source_id = ? AND last_seen_at < ?")
+      .run(sourceId, cutoffIso);
+    return Number(res?.changes ?? 0);
+  }
   const res = db
     .prepare("UPDATE jobs SET is_active = 0 WHERE is_active = 1 AND status = 'new' AND last_seen_at < ?")
     .run(cutoffIso);
@@ -1306,7 +1328,9 @@ export function upsertJobsBatch(db, normalizedJobs, sourceId) {
       db.prepare('UPDATE sources SET total_active_jobs = ? WHERE id = ?').run(cnt?.c ?? 0, sourceId);
     }
 
-    expireStaleJobs(db, 14);
+    if (sourceId && normalizedJobs.length > 0) {
+      expireStaleJobs(db, 14, sourceId);
+    }
     db.exec('COMMIT');
   } catch (err) {
     db.exec('ROLLBACK');
@@ -1323,6 +1347,7 @@ export function upsertJobsBatch(db, normalizedJobs, sourceId) {
 export function getAlertableJobs(db, ids = [], minScore = 80) {
   if (!ids.length) return [];
   const out = [];
+  const exInternshala = INTERNSHALA_SOURCE_TYPES.map(() => '?').join(',');
   for (let i = 0; i < ids.length; i += 500) {
     const chunk = ids.slice(i, i + 500);
     out.push(
@@ -1331,9 +1356,10 @@ export function getAlertableJobs(db, ids = [], minScore = 80) {
           SELECT id, title, company, location, match_score, apply_url FROM jobs
           WHERE id IN (${chunk.map(() => '?').join(',')})
             AND is_active = 1 AND status = 'new' AND seniority IN ('intern', 'junior')
+            AND source_type NOT IN (${exInternshala})
             AND ${ROLE_CATEGORY_SQL} NOT IN ('non_tech', 'other') AND ${ELIGIBLE_COND_SQL} AND match_score >= ?
         `)
-        .all(...chunk, minScore)
+        .all(...chunk, ...INTERNSHALA_SOURCE_TYPES, minScore)
     );
   }
   return out.sort((a, b) => b.match_score - a.match_score);
@@ -1357,8 +1383,10 @@ export function queryJobs(db, params = {}) {
     seniority = '',
     lane = '',
     roleCategory = 'tech',
+    specialization = '',
     batch = '',
     locationPriority = 'eligible',
+    city = '',
     sourceType = '',
     excludeSourceType = '',
     sourceId = '',
@@ -1370,6 +1398,8 @@ export function queryJobs(db, params = {}) {
     firstSeenHours = 0,
     visaOnly = false,
     hasSalaryOnly = false,
+    directOnly = false,
+    hasContacts = false,
     hideDismissed = true,
     sortBy = 'match',
     limit = 40,
@@ -1409,11 +1439,15 @@ export function queryJobs(db, params = {}) {
   }
 
   const isStartupLane = lane === 'startups';
+  const isInternshalaLane = lane === 'internshala';
   if (isStartupLane) {
     where.push(`j.source_type IN (${STARTUP_SOURCE_TYPES.map(() => '?').join(',')})`);
     args.push(...STARTUP_SOURCE_TYPES);
     // Founders rarely care about an unstated "mid" label, but 3+ years stated is a real bar
     where.push('(j.experience_min IS NULL OR j.experience_min < 3)');
+  } else if (isInternshalaLane) {
+    where.push(`j.source_type IN (${INTERNSHALA_SOURCE_TYPES.map(() => '?').join(',')})`);
+    args.push(...INTERNSHALA_SOURCE_TYPES);
   }
 
   // 'unknown' = the posting never says what level it wants (the "maybe" bucket)
@@ -1430,6 +1464,7 @@ export function queryJobs(db, params = {}) {
   }
 
   const roleExpr = aliasJobsSql(ROLE_CATEGORY_SQL);
+  const specExpr = aliasJobsSql(SPECIALIZATION_SQL);
   const effectiveRoleCategory = roleCategory || 'tech';
   if (effectiveRoleCategory === 'tech') {
     // 'other' = couldn't tell it's a tech role (ops, admin, vague titles with no stack); "All Functions" still shows them
@@ -1442,6 +1477,17 @@ export function queryJobs(db, params = {}) {
     if (cats.length > 0) {
       where.push(`${roleExpr} IN (${cats.map(() => '?').join(',')})`);
       args.push(...cats);
+    }
+  }
+
+  if (specialization && specialization !== 'all') {
+    const specs = String(specialization)
+      .split(',')
+      .map((s) => s.trim())
+      .filter(Boolean);
+    if (specs.length > 0) {
+      where.push(`${specExpr} IN (${specs.map(() => '?').join(',')})`);
+      args.push(...specs);
     }
   }
 
@@ -1471,6 +1517,23 @@ export function queryJobs(db, params = {}) {
     where.push(eligibleCond);
   }
 
+  if (city && city !== 'all') {
+    const cityKey = String(city).trim().toLowerCase();
+    const patterns = INDIAN_CITY_PATTERNS[cityKey] || [`%${cityKey}%`];
+    where.push(`(${patterns.map(() => 'LOWER(j.location) LIKE ?').join(' OR ')})`);
+    args.push(...patterns);
+  }
+
+  if (directOnly) {
+    const tier1 = Array.from(TIER1_SOURCE_TYPES);
+    where.push(`j.source_type IN (${tier1.map(() => '?').join(',')})`);
+    args.push(...tier1);
+  }
+
+  if (hasContacts) {
+    where.push("(j.contacts IS NOT NULL AND j.contacts != '' AND j.contacts != '[]')");
+  }
+
   if (sourceType && sourceType !== 'all') {
     const types = String(sourceType)
       .split(',')
@@ -1483,15 +1546,15 @@ export function queryJobs(db, params = {}) {
     }
   }
 
-  if (excludeSourceType) {
-    const exTypes = String(excludeSourceType)
-      .split(',')
-      .map((s) => s.trim())
-      .filter(Boolean);
-    if (exTypes.length > 0) {
-      where.push(`j.source_type NOT IN (${exTypes.map(() => '?').join(',')})`);
-      args.push(...exTypes);
-    }
+  const exTypes = excludeSourceType
+    ? String(excludeSourceType)
+        .split(',')
+        .map((s) => s.trim())
+        .filter(Boolean)
+    : [];
+  if (exTypes.length > 0) {
+    where.push(`j.source_type NOT IN (${exTypes.map(() => '?').join(',')})`);
+    args.push(...exTypes);
   }
 
   if (sourceId) {
@@ -1608,20 +1671,31 @@ export function queryJobs(db, params = {}) {
     return { jobs, total };
   }
 
-  // Dashboard global stats (scoped to Intern & Fresher eligible tech roles + total DB count)
+  // Dashboard global stats (scoped to Intern & Fresher eligible tech roles; excludes Internshala when Feed hides it)
   const dayAgo = new Date(Date.now() - 24 * 60 * 60 * 1000).toISOString();
+  const excludesInternshala = exTypes.includes('internshala');
+  const feedSourceGuard = excludesInternshala
+    ? `AND source_type NOT IN (${INTERNSHALA_SOURCE_TYPES.map((t) => `'${t}'`).join(',')})`
+    : '';
+  const tier1SqlList = Array.from(TIER1_SOURCE_TYPES).map((t) => `'${t}'`).join(',');
+  const internshalaSqlList = INTERNSHALA_SOURCE_TYPES.map((t) => `'${t}'`).join(',');
+  const startupSqlList = STARTUP_SOURCE_TYPES.map((t) => `'${t}'`).join(',');
   const techGuard = `${effectiveRoleCategory === 'all' ? '' : `AND ${ROLE_CATEGORY_SQL} NOT IN ('non_tech', 'other')`} AND ${ELIGIBLE_COND_SQL}`;
+  const mainGuard = `${techGuard} ${feedSourceGuard}`;
   const stats = db
     .prepare(`
       SELECT
         COUNT(*) AS totalAllActive,
-        SUM(CASE WHEN seniority IN ('intern', 'junior') ${techGuard} THEN 1 ELSE 0 END) AS totalActive,
-        SUM(CASE WHEN seniority = 'intern' ${techGuard} THEN 1 ELSE 0 END) AS internCount,
-        SUM(CASE WHEN seniority = 'junior' ${techGuard} THEN 1 ELSE 0 END) AS fresherCount,
-        SUM(CASE WHEN seniority IN ('intern', 'junior') ${techGuard} AND ${BLR_COND_SQL} THEN 1 ELSE 0 END) AS bangaloreCount,
-        SUM(CASE WHEN seniority IN ('intern', 'junior') ${techGuard} AND ${REMOTE_COND_SQL} THEN 1 ELSE 0 END) AS remoteCount,
-        SUM(CASE WHEN seniority IN ('intern', 'junior') ${techGuard} AND match_score >= 80 AND status != 'dismissed' THEN 1 ELSE 0 END) AS highMatchCount,
-        SUM(CASE WHEN seniority IN ('intern', 'junior') ${techGuard} AND first_seen_at >= ? THEN 1 ELSE 0 END) AS new24h,
+        SUM(CASE WHEN seniority IN ('intern', 'junior') ${mainGuard} AND status != 'dismissed' THEN 1 ELSE 0 END) AS totalActive,
+        SUM(CASE WHEN seniority = 'intern' ${mainGuard} AND status != 'dismissed' THEN 1 ELSE 0 END) AS internCount,
+        SUM(CASE WHEN seniority = 'junior' ${mainGuard} AND status != 'dismissed' THEN 1 ELSE 0 END) AS fresherCount,
+        SUM(CASE WHEN seniority IN ('intern', 'junior') ${mainGuard} AND ${BLR_COND_SQL} AND status != 'dismissed' THEN 1 ELSE 0 END) AS bangaloreCount,
+        SUM(CASE WHEN seniority IN ('intern', 'junior') ${mainGuard} AND ${REMOTE_COND_SQL} AND status != 'dismissed' THEN 1 ELSE 0 END) AS remoteCount,
+        SUM(CASE WHEN seniority IN ('intern', 'junior') ${mainGuard} AND match_score >= 80 AND status != 'dismissed' THEN 1 ELSE 0 END) AS highMatchCount,
+        SUM(CASE WHEN seniority IN ('intern', 'junior') ${mainGuard} AND first_seen_at >= ? AND status != 'dismissed' THEN 1 ELSE 0 END) AS new24h,
+        SUM(CASE WHEN seniority IN ('intern', 'junior') ${techGuard} AND source_type IN (${tier1SqlList}) AND status != 'dismissed' THEN 1 ELSE 0 END) AS directAtsCount,
+        SUM(CASE WHEN seniority IN ('intern', 'junior') ${techGuard} AND source_type IN (${internshalaSqlList}) AND status != 'dismissed' THEN 1 ELSE 0 END) AS internshalaCount,
+        SUM(CASE WHEN source_type IN (${startupSqlList}) AND seniority IN ('intern', 'junior', 'unknown') AND (experience_min IS NULL OR experience_min < 3) AND ${ROLE_CATEGORY_SQL} NOT IN ('non_tech', 'other') AND status = 'new' THEN 1 ELSE 0 END) AS startupsCount,
         SUM(CASE WHEN status IN ('saved', 'applied', 'screen', 'interview', 'offer') THEN 1 ELSE 0 END) AS trackedCount
       FROM jobs
       WHERE is_active = 1
@@ -1641,6 +1715,15 @@ export function queryJobs(db, params = {}) {
     `)
     .all();
 
+  const specializations = db
+    .prepare(`
+      SELECT ${SPECIALIZATION_SQL} AS spec, COUNT(*) AS count
+      FROM jobs WHERE is_active = 1 AND status != 'dismissed' ${facetSeniorityClause} ${mainGuard}
+      GROUP BY spec ORDER BY count DESC
+    `)
+    .all()
+    .filter((r) => r.spec && r.spec !== 'other');
+
   return {
     jobs,
     total,
@@ -1653,14 +1736,32 @@ export function queryJobs(db, params = {}) {
       remoteCount: Number(stats?.remoteCount ?? 0),
       highMatchCount: Number(stats?.highMatchCount ?? 0),
       new24h: Number(stats?.new24h ?? 0),
+      directAtsCount: Number(stats?.directAtsCount ?? 0),
+      internshalaCount: Number(stats?.internshalaCount ?? 0),
+      startupsCount: Number(stats?.startupsCount ?? 0),
       trackedCount: Number(stats?.trackedCount ?? 0),
       totalSources: Number(sourceStats?.totalSources ?? 0),
       enabledSources: Number(sourceStats?.enabledSources ?? 0),
     },
     facets: {
       sourceTypes,
+      specializations,
     },
   };
+}
+
+export function blockCompanyInProfile(db, companyName) {
+  const clean = String(companyName || '').trim();
+  if (!clean) return null;
+  const profile = getProfile(db);
+  const existing = Array.isArray(profile?.excluded_companies) ? profile.excluded_companies : [];
+  if (!existing.some((c) => String(c).toLowerCase() === clean.toLowerCase())) {
+    updateProfile(db, { excluded_companies: [...existing, clean] });
+  }
+  const res = db
+    .prepare("UPDATE jobs SET status = 'dismissed' WHERE is_active = 1 AND status = 'new' AND LOWER(company) = LOWER(?)")
+    .run(clean);
+  return { company: clean, dismissedCount: Number(res?.changes ?? 0), profile: getProfile(db) };
 }
 
 export function getJobById(db, id) {
@@ -1691,13 +1792,16 @@ export function updateJobStatus(db, id, { status, user_notes }) {
   return getJobById(db, id);
 }
 
-/** Most common skills across the roles that actually show up in the default feed. */
-export function getTopSkills(db, limit = 25) {
+/** Most common skills across the roles that actually show up in the default feed (excluding Internshala noise). */
+export function getTopSkills(db, limit = 25, { excludeInternshala = true } = {}) {
+  const exClause = excludeInternshala
+    ? `AND source_type NOT IN (${INTERNSHALA_SOURCE_TYPES.map((t) => `'${t}'`).join(',')})`
+    : '';
   const rows = db
     .prepare(
       `SELECT skill.value AS skill, COUNT(*) AS count
        FROM jobs, json_each(jobs.skills) AS skill
-       WHERE is_active = 1 AND seniority IN ('intern', 'junior') AND ${ELIGIBLE_COND_SQL}
+       WHERE is_active = 1 AND status != 'dismissed' AND seniority IN ('intern', 'junior') AND ${ELIGIBLE_COND_SQL} ${exClause}
        GROUP BY skill.value ORDER BY count DESC LIMIT ?`
     )
     .all(limit);

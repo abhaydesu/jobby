@@ -1,5 +1,7 @@
 // Jobby Frontend Application — Monochrome Architectural Edition
 
+const DEFAULT_EXCLUDED_SOURCES = ['internshala', 'internshala_email'];
+
 const state = {
   tab: 'feed',
   filters: {
@@ -8,14 +10,18 @@ const state = {
     workMode: '',
     seniority: 'intern,junior',
     roleCategory: 'tech',
+    specialization: '',
     batch: '',
     locationPriority: '',
-    sourceMode: 'all',
+    city: '',
+    sourceMode: 'exclude',
     includedSources: [],
-    excludedSources: [],
+    excludedSources: [...DEFAULT_EXCLUDED_SOURCES],
     minSalary: 0,
     maxAgeDays: 0,
     hasSalaryOnly: false,
+    directOnly: false,
+    hasContacts: false,
     visaOnly: false,
     savedOnly: false,
     hideDismissed: true,
@@ -28,6 +34,9 @@ const state = {
   total: 0,
   startups: {
     locationPriority: '',
+    sourceType: '',
+    q: '',
+    hasContacts: false,
     untriagedOnly: true,
     jobs: [],
     total: 0,
@@ -37,6 +46,19 @@ const state = {
     locationPriority: '',
     sourceType: '',
     untriagedOnly: true,
+    includeInternshala: false,
+    jobs: [],
+    total: 0,
+  },
+  internshala: {
+    seniority: 'intern,junior',
+    locationPriority: '',
+    q: '',
+    sortBy: 'match',
+    hasSalaryOnly: false,
+    untriagedOnly: true,
+    limit: 30,
+    offset: 0,
     jobs: [],
     total: 0,
   },
@@ -46,6 +68,7 @@ const state = {
   sources: [],
   profile: null,
   activeJobId: null,
+  activeJobData: null,
   focusedIndex: 0,
   seenIds: new Set(
     (() => {
@@ -131,18 +154,92 @@ function fmtMonthlyAmount(val, currency) {
   return `${sym}${Math.round(val)}`;
 }
 
+function fmtLpaAmount(val) {
+  const lpa = val / 100000;
+  return lpa % 1 === 0 ? String(Math.round(lpa)) : lpa.toFixed(1).replace(/\.0$/, '');
+}
+
+function fmtAnnualFx(val, currency) {
+  const sym = currency === 'GBP' ? '£' : currency === 'EUR' ? '€' : '$';
+  if (val >= 1000) return `${sym}${Math.round(val / 1000)}k`;
+  return `${sym}${Math.round(val)}`;
+}
+
 function fmtStipendPill(job) {
   if (!job.salary_min && !job.salary_max) return '';
   const cur = (job.salary_currency || 'USD').toUpperCase();
-  const minMo = Math.round((job.salary_min || job.salary_max) / 12);
-  const maxMo = Math.round((job.salary_max || job.salary_min) / 12);
-  const moRange =
-    minMo !== maxMo
-      ? `${fmtMonthlyAmount(minMo, cur)}–${fmtMonthlyAmount(maxMo, cur)}/mo`
-      : `${fmtMonthlyAmount(maxMo, cur)}/mo`;
-
+  const minVal = job.salary_min || job.salary_max;
+  const maxVal = job.salary_max || job.salary_min;
   const basis = job.match_breakdown?.salaryBasis || 'Listed in job post';
-  return `<span class="stipend-line accent-pill mono" title="${esc(basis)}"><span class="dot positive"></span>${esc(moRange)}</span>`;
+
+  if (cur === 'INR') {
+    const looksMonthlyStipend =
+      job.seniority === 'intern' ||
+      /\/\s*mo|per\s+month|monthly|stipend/i.test(job.salary_raw || '') ||
+      maxVal < 250000;
+    if (looksMonthlyStipend) {
+      const minMo = Math.round(minVal / 12);
+      const maxMo = Math.round(maxVal / 12);
+      const moRange =
+        minMo !== maxMo
+          ? `${fmtMonthlyAmount(minMo, cur)}–${fmtMonthlyAmount(maxMo, cur)}/mo`
+          : `${fmtMonthlyAmount(maxMo, cur)}/mo`;
+      return `<span class="stipend-line accent-pill mono" title="${esc(basis)}"><span class="dot positive"></span>${esc(moRange)}</span>`;
+    }
+    const lpaRange =
+      minVal !== maxVal
+        ? `₹${fmtLpaAmount(minVal)}–${fmtLpaAmount(maxVal)} LPA`
+        : `₹${fmtLpaAmount(maxVal)} LPA`;
+    const estMo = fmtMonthlyAmount(Math.round(((minVal + maxVal) / 2 / 12) * 0.85), 'INR');
+    return `<span class="stipend-line accent-pill mono" title="${esc(`${basis} · approx ${estMo}/mo take-home`)}"><span class="dot positive"></span>${esc(lpaRange)}</span>`;
+  }
+
+  if (job.seniority === 'intern') {
+    const minMo = Math.round(minVal / 12);
+    const maxMo = Math.round(maxVal / 12);
+    const moRange =
+      minMo !== maxMo
+        ? `${fmtMonthlyAmount(minMo, cur)}–${fmtMonthlyAmount(maxMo, cur)}/mo`
+        : `${fmtMonthlyAmount(maxMo, cur)}/mo`;
+    return `<span class="stipend-line accent-pill mono" title="${esc(basis)}"><span class="dot positive"></span>${esc(moRange)}</span>`;
+  }
+
+  const yrRange =
+    minVal !== maxVal
+      ? `${fmtAnnualFx(minVal, cur)}–${fmtAnnualFx(maxVal, cur)}/yr`
+      : `${fmtAnnualFx(maxVal, cur)}/yr`;
+  return `<span class="stipend-line accent-pill mono" title="${esc(basis)}"><span class="dot positive"></span>${esc(yrRange)}</span>`;
+}
+
+function getJobAgeDays(job) {
+  const ts = Date.parse(job.posted_at || job.first_seen_at || '');
+  if (!Number.isFinite(ts)) return 0;
+  return Math.max(0, Math.floor((Date.now() - ts) / 864e5));
+}
+
+function fitTierMeta(score) {
+  const s = Number(score || 0);
+  if (s >= 80) return { key: 'strong', label: 'Strong Fit', cls: 'fit-strong' };
+  if (s >= 65) return { key: 'good', label: 'Good Fit', cls: 'fit-good' };
+  if (s >= 50) return { key: 'stretch', label: 'Stretch', cls: '' };
+  return { key: 'low', label: 'Low Fit', cls: '' };
+}
+
+async function copyText(text, label = 'Copied to clipboard') {
+  try {
+    await navigator.clipboard.writeText(text);
+    toast(label);
+  } catch {
+    const ta = document.createElement('textarea');
+    ta.value = text;
+    ta.style.position = 'fixed';
+    ta.style.opacity = '0';
+    document.body.appendChild(ta);
+    ta.select();
+    document.execCommand('copy');
+    ta.remove();
+    toast(label);
+  }
 }
 
 function companyInitials(company = '') {
@@ -200,13 +297,14 @@ function switchTab(tabName) {
   $$('.nav-tab').forEach((btn) => btn.classList.toggle('active', btn.dataset.tab === tabName));
   $$('.tab-panel').forEach((p) => p.classList.toggle('active', p.id === `panel-${tabName}`));
 
-  if (tabName !== 'feed' && tabName !== 'fresh' && state.activeJobId) {
+  if (!['feed', 'fresh', 'startups', 'internshala'].includes(tabName) && state.activeJobId) {
     closeDrawer();
   }
 
   if (tabName === 'feed') loadJobs();
   if (tabName === 'fresh') loadFreshJobs();
   if (tabName === 'startups') loadStartupJobs();
+  if (tabName === 'internshala') loadInternshalaJobs();
   if (tabName === 'crm') loadCrmBoard();
   if (tabName === 'scraper') loadScraperConsole();
   if (tabName === 'profile') loadProfile();
@@ -237,13 +335,17 @@ function buildJobsQueryParams(offsetOverride = state.filters.offset, includeStat
     workMode: f.workMode,
     seniority: f.seniority,
     roleCategory: f.roleCategory,
+    specialization: f.specialization || '',
     batch: f.batch || '',
     locationPriority: f.locationPriority,
+    city: f.city || '',
     sourceType: f.sourceMode === 'include' ? (f.includedSources.length ? f.includedSources.join(',') : '__none__') : '',
     excludeSourceType: f.sourceMode === 'exclude' ? f.excludedSources.join(',') : '',
     minSalary: String(f.minSalary),
     maxAgeDays: String(f.maxAgeDays),
     hasSalaryOnly: String(f.hasSalaryOnly),
+    directOnly: String(f.directOnly),
+    hasContacts: String(f.hasContacts),
     visaOnly: String(f.visaOnly),
     status: f.savedOnly ? 'saved' : '',
     hideDismissed: String(f.hideDismissed),
@@ -406,9 +508,44 @@ function goToPage(nextOffset) {
   loadJobs({ paginate: true, scrollToTop: true });
 }
 
+const SPEC_LABELS = {
+  fullstack: 'Full-Stack',
+  backend: 'Backend',
+  frontend: 'Frontend',
+  ai_ml: 'AI / ML',
+  data: 'Data',
+  devops_sec: 'DevOps',
+  mobile: 'Mobile',
+  qa: 'QA',
+  embedded: 'Embedded',
+  product_design: 'Product',
+  general_swe: 'General',
+};
+
+const CITY_LABELS = {
+  bengaluru: 'Bengaluru',
+  hyderabad: 'Hyderabad',
+  pune: 'Pune',
+  mumbai: 'Mumbai',
+  delhi_ncr: 'Delhi NCR',
+  chennai: 'Chennai',
+  kolkata: 'Kolkata',
+  ahmedabad: 'Ahmedabad',
+  kochi: 'Kochi',
+};
+
+function isDefaultInternshalaOnlyExclude(f = state.filters) {
+  if (f.sourceMode !== 'exclude') return false;
+  const ex = f.excludedSources || [];
+  return ex.length > 0 && ex.every((s) => DEFAULT_EXCLUDED_SOURCES.includes(s));
+}
+
 function syncQuickIntentAndAdvBadge() {
   const f = state.filters;
+  $('#qf-direct-ats')?.classList.toggle('active', f.directOnly);
+  $('#qf-fresh20')?.classList.toggle('active', f.maxAgeDays > 0 && f.maxAgeDays <= 20);
   $('#qf-high-fit')?.classList.toggle('active', f.minScore >= 80);
+  $('#qf-contacts')?.classList.toggle('active', f.hasContacts);
   $('#qf-disclosed')?.classList.toggle('active', f.hasSalaryOnly);
   $('#qf-saved')?.classList.toggle('active', f.savedOnly);
   if ($('#f-has-salary')) $('#f-has-salary').checked = f.hasSalaryOnly;
@@ -416,7 +553,7 @@ function syncQuickIntentAndAdvBadge() {
   let advCount = 0;
   if (f.seniority !== 'intern,junior') advCount++;
   if (f.batch) advCount++;
-  if (f.maxAgeDays > 0) advCount++;
+  if (f.maxAgeDays > 0 && f.maxAgeDays !== 20) advCount++;
   if (f.minSalary > 0) advCount++;
   if (f.minScore > 0 && f.minScore < 80) advCount++;
   if (f.visaOnly) advCount++;
@@ -435,13 +572,19 @@ function renderActiveFilterChips() {
   if (f.q.trim()) chips.push({ key: 'q', label: `Search: "${f.q.trim()}"` });
   if (f.seniority !== 'intern,junior') chips.push({ key: 'seniority', label: `Level: ${f.seniority}` });
   if (f.roleCategory && f.roleCategory !== 'tech') chips.push({ key: 'roleCategory', label: `Track: ${f.roleCategory}` });
+  if (f.specialization) chips.push({ key: 'specialization', label: `Spec: ${SPEC_LABELS[f.specialization] || f.specialization}` });
   if (f.batch) chips.push({ key: 'batch', label: f.batch === 'eligible_only' ? 'Eligible Only' : `Batch: ${f.batch}` });
   if (f.locationPriority) chips.push({ key: 'locationPriority', label: `Location: ${f.locationPriority}` });
+  if (f.city) chips.push({ key: 'city', label: `City: ${CITY_LABELS[f.city] || f.city}` });
   if (f.workMode) chips.push({ key: 'workMode', label: `Mode: ${f.workMode}` });
+  if (f.directOnly) chips.push({ key: 'directOnly', label: 'Direct Careers (ATS)' });
+  if (f.hasContacts) chips.push({ key: 'hasContacts', label: 'Direct Contact' });
   if (f.minScore > 0) chips.push({ key: 'minScore', label: `Fit ≥ ${f.minScore}%` });
   if (f.hasSalaryOnly) chips.push({ key: 'hasSalaryOnly', label: 'Disclosed Pay' });
   if (f.savedOnly) chips.push({ key: 'savedOnly', label: 'Saved Only' });
-  if (f.sourceMode === 'include') {
+  if (f.sourceMode === 'all') {
+    chips.push({ key: 'sourceReset', label: 'Including Internshala' });
+  } else if (f.sourceMode === 'include') {
     if (f.includedSources.length === 0) {
       chips.push({ key: 'sourceReset', label: 'Sources: None' });
     } else {
@@ -449,13 +592,14 @@ function renderActiveFilterChips() {
         chips.push({ key: `source_inc:${st}`, label: `Source: ${fmtSourceLabel(st)}` });
       }
     }
-  } else if (f.sourceMode === 'exclude') {
+  } else if (f.sourceMode === 'exclude' && !isDefaultInternshalaOnlyExclude(f)) {
     for (const st of f.excludedSources) {
+      if (st === 'internshala_email') continue;
       chips.push({ key: `source_exc:${st}`, label: `Exclude: ${fmtSourceLabel(st)}` });
     }
   }
-  if (f.maxAgeDays > 0) chips.push({ key: 'maxAgeDays', label: `Last ${f.maxAgeDays}d` });
-  if (f.minSalary > 0) chips.push({ key: 'minSalary', label: `$${Math.round(f.minSalary / 1000)}k+ eq.` });
+  if (f.maxAgeDays > 0) chips.push({ key: 'maxAgeDays', label: f.maxAgeDays === 20 ? 'Fresh ≤20d' : `Last ${f.maxAgeDays}d` });
+  if (f.minSalary > 0) chips.push({ key: 'minSalary', label: f.minSalary >= 100000 ? `₹${fmtLpaAmount(f.minSalary)} LPA+` : `$${Math.round(f.minSalary / 1000)}k+ eq.` });
   if (f.visaOnly) chips.push({ key: 'visaOnly', label: 'Visa Sponsor' });
   for (const sk of f.skills) {
     chips.push({ key: `skill:${sk}`, label: sk });
@@ -488,15 +632,25 @@ function renderActiveFilterChips() {
       } else if (k === 'roleCategory') {
         state.filters.roleCategory = 'tech';
         if ($('#f-role-category')) $('#f-role-category').value = 'tech';
+      } else if (k === 'specialization') {
+        state.filters.specialization = '';
+        renderSpecializationBar();
       } else if (k === 'batch') {
         state.filters.batch = '';
         if ($('#f-batch')) $('#f-batch').value = '';
       } else if (k === 'locationPriority') {
         state.filters.locationPriority = '';
         syncLocationPriorityUI('');
+      } else if (k === 'city') {
+        state.filters.city = '';
+        if ($('#f-city')) $('#f-city').value = '';
       } else if (k === 'workMode') {
         state.filters.workMode = '';
         $$('#f-work-mode .pill').forEach((p) => p.classList.toggle('active', p.dataset.value === ''));
+      } else if (k === 'directOnly') {
+        state.filters.directOnly = false;
+      } else if (k === 'hasContacts') {
+        state.filters.hasContacts = false;
       } else if (k === 'minScore') {
         state.filters.minScore = 0;
         $('#f-min-score').value = '0';
@@ -506,16 +660,19 @@ function renderActiveFilterChips() {
       } else if (k === 'savedOnly') {
         state.filters.savedOnly = false;
       } else if (k === 'sourceReset') {
-        state.filters.sourceMode = 'all';
+        state.filters.sourceMode = 'exclude';
         state.filters.includedSources = [];
-        state.filters.excludedSources = [];
+        state.filters.excludedSources = [...DEFAULT_EXCLUDED_SOURCES];
       } else if (k.startsWith('source_inc:')) {
         const st = k.slice(11);
         state.filters.includedSources = state.filters.includedSources.filter((x) => x !== st);
-        if (state.filters.includedSources.length === 0) state.filters.sourceMode = 'all';
+        if (state.filters.includedSources.length === 0) {
+          state.filters.sourceMode = 'exclude';
+          state.filters.excludedSources = [...DEFAULT_EXCLUDED_SOURCES];
+        }
       } else if (k.startsWith('source_exc:')) {
         const st = k.slice(11);
-        state.filters.excludedSources = state.filters.excludedSources.filter((x) => x !== st);
+        state.filters.excludedSources = state.filters.excludedSources.filter((x) => x !== st && (st !== 'internshala' || x !== 'internshala_email'));
         if (state.filters.excludedSources.length === 0) state.filters.sourceMode = 'all';
       } else if (k === 'maxAgeDays') {
         state.filters.maxAgeDays = 0;
@@ -532,6 +689,7 @@ function renderActiveFilterChips() {
         refreshSkillCloud();
       }
       state.filters.offset = 0;
+      renderSourceMultiSelect();
       loadJobs();
     });
   });
@@ -588,6 +746,34 @@ function fmtSourceLabel(rawType = '') {
   return String(rawType || '').replace(/_/g, ' ').replace(/\b\w/g, (c) => c.toUpperCase());
 }
 
+function renderSpecializationBar() {
+  const bar = $('#spec-pills-bar');
+  if (!bar) return;
+  const specs = (state.facets.specializations || []).filter((s) => Number(s.count) > 0 && SPEC_LABELS[s.spec]);
+  if (specs.length === 0) {
+    bar.innerHTML = '';
+    return;
+  }
+  const activeSpec = state.filters.specialization || '';
+  const pills = [
+    `<button type="button" class="spec-pill ${activeSpec === '' ? 'active' : ''}" data-spec="">All Roles</button>`,
+    ...specs.map(
+      (s) =>
+        `<button type="button" class="spec-pill ${activeSpec === s.spec ? 'active' : ''}" data-spec="${esc(s.spec)}">${esc(SPEC_LABELS[s.spec])} <span class="spec-pill-count mono">${s.count}</span></button>`
+    ),
+  ];
+  bar.innerHTML = pills.join('');
+  bar.querySelectorAll('.spec-pill').forEach((btn) => {
+    btn.addEventListener('click', () => {
+      const next = btn.dataset.spec || '';
+      state.filters.specialization = state.filters.specialization === next ? '' : next;
+      state.filters.offset = 0;
+      renderSpecializationBar();
+      loadJobs();
+    });
+  });
+}
+
 function renderStatsAndFacets() {
   const s = state.stats;
   $('#kpi-total').textContent = (s.totalActive || 0).toLocaleString();
@@ -601,6 +787,15 @@ function renderStatsAndFacets() {
 
   $('#badge-feed').textContent = (s.totalActive || 0).toLocaleString();
   if ($('#badge-fresh')) $('#badge-fresh').textContent = (s.new24h || 0).toLocaleString();
+  if ($('#badge-startups') && s.startupsCount !== undefined) {
+    $('#badge-startups').textContent = (s.startupsCount || 0).toLocaleString();
+  }
+  if ($('#badge-internshala') && s.internshalaCount !== undefined) {
+    $('#badge-internshala').textContent = (s.internshalaCount || 0).toLocaleString();
+  }
+  if ($('#qf-direct-count') && s.directAtsCount !== undefined) {
+    $('#qf-direct-count').textContent = s.directAtsCount > 0 ? String(s.directAtsCount) : '';
+  }
   $('#badge-crm').textContent = (s.trackedCount || 0).toLocaleString();
   $('#badge-sources').textContent = s.enabledSources || 0;
 
@@ -610,6 +805,7 @@ function renderStatsAndFacets() {
   }
 
   renderSourceMultiSelect();
+  renderSpecializationBar();
 
   const freshSelect = $('#fresh-source-type');
   if (freshSelect) {
@@ -642,10 +838,11 @@ function updateSourceTriggerLabel() {
       labelEl.textContent = `${f.includedSources.length} Sources Selected`;
     }
   } else if (f.sourceMode === 'exclude') {
-    if (f.excludedSources.length === 1) {
-      labelEl.textContent = `All except ${fmtSourceLabel(f.excludedSources[0])}`;
+    const visibleEx = f.excludedSources.filter((x) => x !== 'internshala_email');
+    if (visibleEx.length === 1) {
+      labelEl.textContent = `All except ${fmtSourceLabel(visibleEx[0])}`;
     } else {
-      labelEl.textContent = `All except ${f.excludedSources.length} sources`;
+      labelEl.textContent = `All except ${visibleEx.length} sources`;
     }
   }
 }
@@ -685,25 +882,26 @@ function renderSourceMultiSelect() {
   container.querySelectorAll('.src-chk').forEach((chk) => {
     chk.addEventListener('change', () => {
       const t = chk.dataset.type;
+      const related = t === 'internshala' ? ['internshala', 'internshala_email'] : [t];
       const f = state.filters;
       if (f.sourceMode === 'all') {
         if (!chk.checked) {
           f.sourceMode = 'exclude';
-          f.excludedSources = [t];
+          f.excludedSources = [...related];
           f.includedSources = [];
         }
       } else if (f.sourceMode === 'exclude') {
         if (chk.checked) {
-          f.excludedSources = f.excludedSources.filter((x) => x !== t);
+          f.excludedSources = f.excludedSources.filter((x) => !related.includes(x));
           if (f.excludedSources.length === 0) f.sourceMode = 'all';
-        } else if (!f.excludedSources.includes(t)) {
-          f.excludedSources.push(t);
+        } else {
+          for (const r of related) if (!f.excludedSources.includes(r)) f.excludedSources.push(r);
         }
       } else if (f.sourceMode === 'include') {
         if (chk.checked) {
-          if (!f.includedSources.includes(t)) f.includedSources.push(t);
+          for (const r of related) if (!f.includedSources.includes(r)) f.includedSources.push(r);
         } else {
-          f.includedSources = f.includedSources.filter((x) => x !== t);
+          f.includedSources = f.includedSources.filter((x) => !related.includes(x));
         }
       }
       state.filters.offset = 0;
@@ -798,7 +996,8 @@ async function optimisticToggleSave(jobId) {
   const job =
     state.jobs.find((j) => j.id === jobId) ||
     state.fresh.jobs.find((j) => j.id === jobId) ||
-    state.startups.jobs.find((j) => j.id === jobId);
+    state.startups.jobs.find((j) => j.id === jobId) ||
+    state.internshala.jobs.find((j) => j.id === jobId);
   if (!job) return;
   const prevStatus = job.status || 'new';
   const nextStatus = prevStatus === 'saved' ? 'new' : 'saved';
@@ -821,6 +1020,9 @@ async function optimisticToggleSave(jobId) {
   if (state.tab === 'startups' && state.startups.untriagedOnly) {
     loadStartupJobs();
   }
+  if (state.tab === 'internshala' && state.internshala.untriagedOnly) {
+    loadInternshalaJobs();
+  }
 
   toast(
     nextStatus === 'saved' ? `Saved ${job.title}` : `Unsaved ${job.title}`,
@@ -833,6 +1035,8 @@ async function optimisticToggleSave(jobId) {
       invalidatePageCache();
       loadJobs();
       if (state.tab === 'fresh') loadFreshJobs();
+      if (state.tab === 'startups') loadStartupJobs();
+      if (state.tab === 'internshala') loadInternshalaJobs();
     }
   );
 }
@@ -841,10 +1045,12 @@ async function optimisticDismissJob(jobId) {
   const idx = state.jobs.findIndex((j) => j.id === jobId);
   const freshIdx = state.fresh.jobs.findIndex((j) => j.id === jobId);
   const startupIdx = state.startups.jobs.findIndex((j) => j.id === jobId);
+  const internshalaIdx = state.internshala.jobs.findIndex((j) => j.id === jobId);
   const job =
     (idx >= 0 ? state.jobs[idx] : null) ||
     (freshIdx >= 0 ? state.fresh.jobs[freshIdx] : null) ||
-    (startupIdx >= 0 ? state.startups.jobs[startupIdx] : null);
+    (startupIdx >= 0 ? state.startups.jobs[startupIdx] : null) ||
+    (internshalaIdx >= 0 ? state.internshala.jobs[internshalaIdx] : null);
   const prevStatus = job?.status || 'new';
 
   await api(`/api/jobs/${encodeURIComponent(jobId)}`, {
@@ -862,6 +1068,11 @@ async function optimisticDismissJob(jobId) {
     state.startups.jobs.splice(startupIdx, 1);
     state.startups.total = Math.max(0, state.startups.total - 1);
     if (state.tab === 'startups') renderStartupJobsList();
+  }
+  if (internshalaIdx >= 0) {
+    state.internshala.jobs.splice(internshalaIdx, 1);
+    state.internshala.total = Math.max(0, state.internshala.total - 1);
+    if (state.tab === 'internshala') renderInternshalaJobsList();
   }
 
   if (idx >= 0 && state.filters.hideDismissed) {
@@ -893,6 +1104,8 @@ async function optimisticDismissJob(jobId) {
       invalidatePageCache();
       loadJobs();
       if (state.tab === 'fresh') loadFreshJobs();
+      if (state.tab === 'startups') loadStartupJobs();
+      if (state.tab === 'internshala') loadInternshalaJobs();
     }
   );
 }
@@ -903,6 +1116,8 @@ function renderJobRowHtml(job, idx, { isFocused = false, ageField = 'posted_at' 
   const locTier = detectJobPriorityTier(job);
   const matchedSet = new Set([...(bd.matchedPrimary || []), ...(bd.matchedSecondary || [])].map((x) => x.toLowerCase()));
   const isSeen = state.seenIds.has(job.id);
+  const fit = fitTierMeta(job.match_score);
+  const ageDays = getJobAgeDays(job);
 
   const skillsHtml = (job.skills || [])
     .slice(0, 5)
@@ -926,9 +1141,17 @@ function renderJobRowHtml(job, idx, { isFocused = false, ageField = 'posted_at' 
             ? job.seniority.replace(/\b\w/g, (c) => c.toUpperCase())
             : '';
   const people = (job.contacts || []).filter((c) => c.kind !== 'web');
+  const hasEmail = people.some((c) => c.kind === 'email' || /^mailto:/i.test(c.url || ''));
   const contactHtml = people.length
-    ? `<span class="tag-pill" title="${esc(people.map((c) => `${c.name} — ${c.role}`).join('\n'))}">${people.length} contact${people.length > 1 ? 's' : ''}</span>`
+    ? `<span class="tag-pill ${hasEmail ? 'accent-pill' : ''}" title="${esc(people.map((c) => `${c.name} — ${c.role}`).join('\n'))}">${hasEmail ? 'Email' : `${people.length} contact${people.length > 1 ? 's' : ''}`}</span>`
     : '';
+  const directAtsHtml = job.is_direct_ats
+    ? '<span class="tag-pill direct-ats" title="Official company career page (Direct ATS)">Direct ATS</span>'
+    : '';
+  const staleHtml =
+    ageDays > 20
+      ? `<span class="tag-pill stale-pill" title="Posted ${ageDays} days ago — verify this opening is still accepting applications">20d+ · Verify</span>`
+      : '';
   const isPriorityLoc = locTier === 'bangalore' || locTier === 'remote';
   const alsoOnHtml =
     Array.isArray(job.also_on) && job.also_on.length
@@ -939,7 +1162,7 @@ function renderJobRowHtml(job, idx, { isFocused = false, ageField = 'posted_at' 
     <article class="job-row ${isFocused ? 'focused' : ''} ${isSeen ? 'seen' : ''}" data-job-id="${esc(job.id)}" data-idx="${idx}">
       <div class="row-leading">
         <div class="company-avatar">${esc(companyInitials(job.company))}</div>
-        <span class="score-pill ${job.match_score >= 80 ? 'high' : ''} mono" title="Profile match score">
+        <span class="score-pill ${job.match_score >= 80 ? 'high' : ''} mono" title="${esc(`${fit.label} (${job.match_score}/100)`) }">
           <span class="dot ${job.match_score >= 80 ? 'positive' : 'muted'}"></span>${job.match_score}
         </span>
       </div>
@@ -948,6 +1171,8 @@ function renderJobRowHtml(job, idx, { isFocused = false, ageField = 'posted_at' 
         <div class="job-head-line">
           <h3 class="job-title">${esc(job.title)}</h3>
           ${stipendPill}
+          ${directAtsHtml}
+          ${staleHtml}
         </div>
 
         <div class="job-meta-line">
@@ -971,7 +1196,7 @@ function renderJobRowHtml(job, idx, { isFocused = false, ageField = 'posted_at' 
 
       <div class="job-actions">
         <span class="posted-age mono">
-          ${isFreshRow ? '<span class="dot accent"></span>' : ''}${esc(ageVal)}
+          ${isFreshRow || ageDays <= 1 ? '<span class="dot accent"></span>' : ''}${esc(ageVal)}
         </span>
         <div class="action-pair">
           <button class="btn btn-secondary btn-sm act-save" data-id="${esc(job.id)}">${esc(saveLabel)}</button>
@@ -1055,17 +1280,25 @@ function renderContactsBox(contacts) {
   if (!contacts.length) return '';
   const label = { linkedin: 'LinkedIn', email: 'Email', hn: 'HN profile', twitter: 'X / Twitter', web: 'Open' };
   return `
-    <div class="panel-box" style="margin-bottom:12px;">
-      <strong style="font-size:0.86rem;">Reach out directly</strong>
+    <div class="panel-box" style="margin-bottom:12px; padding: 14px 16px;">
+      <div style="display:flex; justify-content:space-between; align-items:center; gap:8px;">
+        <strong style="font-size:0.86rem;">Reach out directly</strong>
+        <button type="button" class="btn-link" id="btn-jump-outreach">Draft cold email / DM →</button>
+      </div>
       <ul style="list-style:none; padding:0; margin:8px 0 0;">
         ${contacts
-          .map(
-            (c) => `
-          <li style="display:flex; justify-content:space-between; gap:8px; padding:4px 0; font-size:0.84rem;">
+          .map((c) => {
+            const isEmail = c.kind === 'email' || /^mailto:/i.test(c.url || '');
+            const rawEmail = isEmail ? String(c.url || c.name || '').replace(/^mailto:/i, '') : '';
+            return `
+          <li style="display:flex; justify-content:space-between; align-items:center; gap:8px; padding:4px 0; font-size:0.84rem;">
             <span>${esc(c.name)}${c.role ? ` <span class="muted">· ${esc(c.role)}</span>` : ''}</span>
-            ${c.url ? `<a href="${esc(c.url)}" target="_blank" rel="noopener noreferrer">${esc(label[c.kind] || 'Open')} ↗</a>` : ''}
-          </li>`
-          )
+            <span style="display:inline-flex; gap:10px; align-items:center;">
+              ${rawEmail ? `<button type="button" class="btn-link copy-email-btn" data-email="${esc(rawEmail)}">Copy</button>` : ''}
+              ${c.url ? `<a href="${esc(c.url)}" target="_blank" rel="noopener noreferrer">${esc(label[c.kind] || 'Open')} ↗</a>` : ''}
+            </span>
+          </li>`;
+          })
           .join('')}
       </ul>
     </div>`;
@@ -1077,6 +1310,9 @@ async function loadStartupJobs() {
     lane: 'startups',
     roleCategory: 'tech',
     locationPriority: st.locationPriority || '',
+    sourceType: st.sourceType || '',
+    q: st.q || '',
+    hasContacts: st.hasContacts ? 'true' : 'false',
     status: st.untriagedOnly ? 'new' : '',
     hideDismissed: 'true',
     sortBy: 'match',
@@ -1100,8 +1336,8 @@ function renderStartupJobsList() {
   if (jobs.length === 0) {
     list.innerHTML = `
       <div class="panel-box" style="text-align:center; padding: 48px 24px; border-bottom: 1px solid var(--border);">
-        <h3>No startup roles yet</h3>
-        <p class="muted small">Run a scrape — the YC and HN "Who is hiring" sources fill this tab.</p>
+        <h3>No matching startup roles</h3>
+        <p class="muted small">Adjust the filters above or run a scrape — YC and HN "Who is hiring" fill this tab.</p>
       </div>`;
     return;
   }
@@ -1109,14 +1345,78 @@ function renderStartupJobsList() {
   bindJobListHandlers(list, { focusable: false });
 }
 
+async function loadInternshalaJobs() {
+  const is = state.internshala;
+  const qs = new URLSearchParams({
+    lane: 'internshala',
+    seniority: is.seniority || 'intern,junior',
+    roleCategory: 'tech',
+    locationPriority: is.locationPriority || '',
+    q: is.q || '',
+    hasSalaryOnly: String(is.hasSalaryOnly),
+    status: is.untriagedOnly ? 'new' : '',
+    hideDismissed: 'true',
+    sortBy: is.sortBy || 'match',
+    limit: String(is.limit || 30),
+    offset: String(is.offset || 0),
+    includeStats: '0',
+  });
+  const data = await api(`/api/jobs?${qs.toString()}`);
+  state.internshala.jobs = data.jobs || [];
+  state.internshala.total = data.total || 0;
+  if ($('#badge-internshala') && !is.q && !is.locationPriority && !is.hasSalaryOnly && is.seniority === 'intern,junior') {
+    $('#badge-internshala').textContent = state.internshala.total.toLocaleString();
+  }
+  renderInternshalaJobsList();
+}
+
+function renderInternshalaJobsList() {
+  const list = $('#internshala-jobs-list');
+  const countEl = $('#internshala-count-text');
+  if (!list) return;
+  const is = state.internshala;
+  const jobs = is.jobs || [];
+  const start = is.total === 0 ? 0 : is.offset + 1;
+  const end = Math.min(is.total, is.offset + jobs.length);
+  if (countEl) countEl.textContent = `${start}–${end} of ${is.total.toLocaleString()} Internshala openings`;
+
+  if (jobs.length === 0) {
+    list.innerHTML = `
+      <div class="panel-box" style="text-align:center; padding: 48px 24px; border-bottom: 1px solid var(--border);">
+        <h3>No Internshala openings match these filters</h3>
+        <p class="muted small">Try broadening location or unchecking "Untriaged only" / "Disclosed Pay".</p>
+      </div>`;
+    $('#internshala-pagination-bar')?.classList.add('hidden');
+    return;
+  }
+  list.innerHTML = jobs.map((job, idx) => renderJobRowHtml(job, idx)).join('');
+  bindJobListHandlers(list, { focusable: false });
+
+  const totalPages = Math.max(1, Math.ceil(is.total / is.limit));
+  const curPage = Math.floor(is.offset / is.limit) + 1;
+  const pBar = $('#internshala-pagination-bar');
+  if (pBar) {
+    if (totalPages > 1) {
+      pBar.classList.remove('hidden');
+      $('#internshala-page-indicator').textContent = `Page ${curPage} / ${totalPages}`;
+      $('#btn-internshala-prev').disabled = curPage <= 1;
+      $('#btn-internshala-next').disabled = curPage >= totalPages;
+    } else {
+      pBar.classList.add('hidden');
+    }
+  }
+}
+
 async function loadFreshJobs() {
   const fr = state.fresh;
+  const excludeInternshala = !fr.includeInternshala && fr.sourceType !== 'internshala' && fr.sourceType !== 'internshala_email';
   const qs = new URLSearchParams({
     firstSeenHours: String(fr.hours || 24),
     seniority: 'intern,junior',
     roleCategory: 'tech',
     locationPriority: fr.locationPriority || '',
     sourceType: fr.sourceType || '',
+    excludeSourceType: excludeInternshala ? DEFAULT_EXCLUDED_SOURCES.join(',') : '',
     status: fr.untriagedOnly ? 'new' : '',
     hideDismissed: 'true',
     sortBy: 'first_seen',
@@ -1194,14 +1494,18 @@ function resetFilters() {
     workMode: '',
     seniority: 'intern,junior',
     roleCategory: 'tech',
+    specialization: '',
     batch: '',
     locationPriority: '',
-    sourceMode: 'all',
+    city: '',
+    sourceMode: 'exclude',
     includedSources: [],
-    excludedSources: [],
+    excludedSources: [...DEFAULT_EXCLUDED_SOURCES],
     minSalary: 0,
     maxAgeDays: 0,
     hasSalaryOnly: false,
+    directOnly: false,
+    hasContacts: false,
     visaOnly: false,
     savedOnly: false,
     hideDismissed: true,
@@ -1218,9 +1522,11 @@ function resetFilters() {
   syncRoleScopeUI('intern,junior');
   if ($('#f-role-category')) $('#f-role-category').value = 'tech';
   if ($('#f-batch')) $('#f-batch').value = '';
+  if ($('#f-city')) $('#f-city').value = '';
   syncLocationPriorityUI('');
   if ($('#f-source-search')) $('#f-source-search').value = '';
   renderSourceMultiSelect();
+  renderSpecializationBar();
   $('#f-min-salary').value = '0';
   $('#f-max-age').value = '0';
   $('#f-has-salary').checked = false;
@@ -1231,7 +1537,175 @@ function resetFilters() {
   loadJobs();
 }
 
-async function openJobDrawer(jobId) {
+function switchDrawerTab(tabName) {
+  $$('.drawer-tab').forEach((t) => t.classList.toggle('active', t.dataset.dtab === tabName));
+  $$('.drawer-subpanel').forEach((p) => p.classList.toggle('active', p.id === `dpanel-${tabName}`));
+}
+
+function renderAtsGapBox(outreach) {
+  const cov = outreach?.atsCoverage;
+  if (!cov || (!cov.totalJobSkills && !cov.missing?.length)) return '';
+  const pct = cov.coveragePct;
+  const missingList = cov.missing || [];
+  return `
+    <div class="ats-gap-card">
+      <div class="ats-gap-head">
+        <strong>Resume ATS Keyword Match</strong>
+        <span class="mono" style="font-weight:600;">${pct !== null ? `${pct}% (${cov.matchedCount}/${cov.totalJobSkills} JD skills)` : `${cov.matchedCount} matched`}</span>
+      </div>
+      ${pct !== null ? `<div class="bar-track" style="margin-bottom:8px;"><div class="bar-fill" style="width:${pct}%"></div></div>` : ''}
+      ${
+        missingList.length > 0
+          ? `<div style="display:flex; justify-content:space-between; align-items:center; gap:8px; flex-wrap:wrap;">
+              <span class="muted small">Missing from profile: <strong>${esc(missingList.slice(0, 6).join(', '))}</strong></span>
+              <button type="button" class="btn-link" id="btn-copy-missing-kw">Copy missing keywords</button>
+            </div>`
+          : '<span class="muted small">Your profile covers every detected skill in this job post.</span>'
+      }
+    </div>`;
+}
+
+function renderOutreachPanel(job, outreach, initialDraft = 'coldEmail') {
+  const container = $('#d-outreach-content');
+  if (!container) return;
+  const kit = outreach || {};
+  const drafts = kit.drafts || {};
+  const contacts = (job.contacts || []).filter((c) => c.kind !== 'web');
+  const referralLinks = kit.referralLinks || [];
+  const prep = kit.interviewPrep || [];
+
+  container.innerHTML = `
+    ${
+      kit.jobId
+        ? `<div class="outreach-section" style="padding:10px 14px; display:flex; align-items:center; justify-content:space-between; gap:8px;">
+            <span class="small muted">Job / Requisition ID: <strong class="mono" style="color:var(--ink-1);">${esc(kit.jobId)}</strong></span>
+            <button type="button" class="btn btn-secondary btn-sm" id="btn-copy-job-id">Copy ID</button>
+          </div>`
+        : ''
+    }
+
+    ${
+      contacts.length
+        ? `<div class="outreach-section">
+            <div class="outreach-section-head">
+              <h4>Direct Contacts (${contacts.length})</h4>
+              ${kit.directEmail ? `<button type="button" class="btn-link" id="btn-copy-direct-email">Copy ${esc(kit.directEmail)}</button>` : ''}
+            </div>
+            <ul style="list-style:none; padding:0; margin:0;">
+              ${contacts
+                .map((c) => {
+                  const isEmail = c.kind === 'email' || /^mailto:/i.test(c.url || '');
+                  const rawEmail = isEmail ? String(c.url || c.name || '').replace(/^mailto:/i, '') : '';
+                  return `<li style="display:flex; justify-content:space-between; align-items:center; gap:8px; padding:4px 0; font-size:0.82rem;">
+                    <span><strong>${esc(c.name)}</strong>${c.role ? ` <span class="muted">· ${esc(c.role)}</span>` : ''}</span>
+                    <span style="display:inline-flex; gap:10px;">
+                      ${rawEmail ? `<button type="button" class="btn-link copy-email-btn" data-email="${esc(rawEmail)}">Copy</button>` : ''}
+                      ${c.url ? `<a href="${esc(c.url)}" target="_blank" rel="noopener noreferrer">Open ↗</a>` : ''}
+                    </span>
+                  </li>`;
+                })
+                .join('')}
+            </ul>
+          </div>`
+        : ''
+    }
+
+    <div class="outreach-section">
+      <div class="outreach-section-head">
+        <h4>Find Referrers &amp; Hiring Team</h4>
+        <span class="muted small">LinkedIn People Search</span>
+      </div>
+      <div class="referral-links-grid">
+        ${referralLinks
+          .map(
+            (l) => `
+          <a class="referral-link-card" href="${esc(l.url)}" target="_blank" rel="noopener noreferrer">
+            ${esc(l.label)} ↗
+            <span>${esc(l.hint)}</span>
+          </a>`
+          )
+          .join('')}
+      </div>
+    </div>
+
+    <div class="outreach-section">
+      <div class="outreach-section-head">
+        <h4>Personalized Outreach Drafts</h4>
+        <span class="muted small">Tailored from your Profile &amp; Resume</span>
+      </div>
+      <div class="draft-tabs" id="outreach-draft-tabs">
+        <button type="button" class="draft-tab-btn ${initialDraft === 'coldEmail' ? 'active' : ''}" data-draft="coldEmail">Founder / HM Email</button>
+        <button type="button" class="draft-tab-btn ${initialDraft === 'referralDm' ? 'active' : ''}" data-draft="referralDm">Referral DM</button>
+        <button type="button" class="draft-tab-btn ${initialDraft === 'followUp' ? 'active' : ''}" data-draft="followUp">Follow-Up</button>
+      </div>
+      <input type="text" id="outreach-subject" class="outreach-subject" placeholder="Subject line" />
+      <textarea id="outreach-body" class="outreach-body" rows="8"></textarea>
+      <div class="btn-row" style="margin-top:10px;">
+        <button type="button" class="btn btn-primary btn-sm" id="btn-copy-draft">Copy Draft</button>
+        <a class="btn btn-secondary btn-sm" id="btn-open-mailto" href="#" target="_blank" rel="noopener noreferrer">Open in Email ↗</a>
+      </div>
+    </div>
+
+    ${
+      prep.length
+        ? `<div class="outreach-section">
+            <div class="outreach-section-head">
+              <h4>Role-Specific Interview Prep</h4>
+              <span class="muted small">${prep.length} focus areas</span>
+            </div>
+            <ul class="prep-list">
+              ${prep.map((tip) => `<li>${esc(tip)}</li>`).join('')}
+            </ul>
+          </div>`
+        : ''
+    }
+  `;
+
+  let activeKey = initialDraft;
+  const syncDraftFields = (key) => {
+    activeKey = key;
+    const d = drafts[key] || { subject: '', body: '' };
+    const subjEl = $('#outreach-subject');
+    const bodyEl = $('#outreach-body');
+    const mailtoEl = $('#btn-open-mailto');
+    if (subjEl) {
+      subjEl.value = d.subject || '';
+      subjEl.classList.toggle('hidden', key === 'referralDm');
+    }
+    if (bodyEl) bodyEl.value = d.body || '';
+    const updateMailto = () => {
+      if (!mailtoEl) return;
+      const to = kit.directEmail || '';
+      const subj = subjEl?.value || '';
+      const body = bodyEl?.value || '';
+      mailtoEl.href = `mailto:${encodeURIComponent(to)}?subject=${encodeURIComponent(subj)}&body=${encodeURIComponent(body)}`;
+      mailtoEl.classList.toggle('hidden', key === 'referralDm');
+    };
+    updateMailto();
+    if (subjEl) subjEl.oninput = updateMailto;
+    if (bodyEl) bodyEl.oninput = updateMailto;
+    container.querySelectorAll('.draft-tab-btn').forEach((b) => b.classList.toggle('active', b.dataset.draft === key));
+  };
+
+  syncDraftFields(activeKey);
+
+  container.querySelectorAll('.draft-tab-btn').forEach((btn) => {
+    btn.addEventListener('click', () => syncDraftFields(btn.dataset.draft));
+  });
+  $('#btn-copy-job-id')?.addEventListener('click', () => copyText(kit.jobId, `Copied Job ID: ${kit.jobId}`));
+  $('#btn-copy-direct-email')?.addEventListener('click', () => copyText(kit.directEmail, `Copied ${kit.directEmail}`));
+  container.querySelectorAll('.copy-email-btn').forEach((btn) => {
+    btn.addEventListener('click', () => copyText(btn.dataset.email, `Copied ${btn.dataset.email}`));
+  });
+  $('#btn-copy-draft')?.addEventListener('click', () => {
+    const subj = $('#outreach-subject')?.classList.contains('hidden') ? '' : $('#outreach-subject')?.value || '';
+    const body = $('#outreach-body')?.value || '';
+    const full = subj ? `Subject: ${subj}\n\n${body}` : body;
+    copyText(full, 'Outreach draft copied');
+  });
+}
+
+async function openJobDrawer(jobId, { tab = 'overview', draft = 'coldEmail' } = {}) {
   state.activeJobId = jobId;
   markJobSeen(jobId);
   const idx = state.jobs.findIndex((j) => j.id === jobId);
@@ -1242,13 +1716,16 @@ async function openJobDrawer(jobId) {
   updateInspectorNavButtons();
 
   const data = await api(`/api/jobs/${encodeURIComponent(jobId)}`);
-  const { job } = data;
+  const { job, outreach } = data;
+  state.activeJobData = { job, outreach };
   const locTier = detectJobPriorityTier(job);
+  const fit = fitTierMeta(job.match_score);
+  const ageDays = getJobAgeDays(job);
 
   $('#d-source-badge').textContent =
     Array.isArray(job.also_on) && job.also_on.length
-      ? `${job.source_type} (also on: ${job.also_on.map((x) => x.label).join(', ')})`
-      : job.source_type;
+      ? `${fmtSourceLabel(job.source_type)} (+${job.also_on.map((x) => x.label).join(', ')})`
+      : fmtSourceLabel(job.source_type);
   $('#d-company').textContent = job.company;
   $('#d-title').textContent = job.title;
   $('#d-apply-link').href = job.apply_url;
@@ -1256,15 +1733,28 @@ async function openJobDrawer(jobId) {
   $('#d-notes-input').value = job.user_notes || '';
   $('#d-notes-status').textContent = '';
 
+  const markAppliedBtn = $('#btn-mark-applied');
+  if (markAppliedBtn) {
+    markAppliedBtn.textContent = job.status === 'applied' ? 'Applied ✓' : 'Mark Applied';
+  }
+
   $('#d-contacts').innerHTML = renderContactsBox(job.contacts || []);
+  $('#btn-jump-outreach')?.addEventListener('click', () => switchDrawerTab('outreach'));
+  $('#d-contacts').querySelectorAll('.copy-email-btn').forEach((btn) => {
+    btn.addEventListener('click', () => copyText(btn.dataset.email, `Copied ${btn.dataset.email}`));
+  });
 
   const stipendPill = fmtStipendPill(job);
+  const spec = job.match_breakdown?.specialization;
   $('#d-meta-row').innerHTML = `
+    <span class="tag-pill ${fit.cls}">${esc(fit.label)} · ${job.match_score}%</span>
+    ${job.is_direct_ats ? '<span class="tag-pill direct-ats">Direct ATS</span>' : ''}
     ${renderPriorityPill(locTier)}
     ${renderRolePill(job.seniority)}
+    ${spec && SPEC_LABELS[spec] ? `<span class="tag-pill">${esc(SPEC_LABELS[spec])}</span>` : ''}
     <span class="tag-pill">${esc(job.location || 'Unspecified')}</span>
     ${stipendPill}
-    <span class="tag-pill mono">${timeAgo(job.posted_at || job.first_seen_at)}</span>
+    ${ageDays > 20 ? `<span class="tag-pill stale-pill">${ageDays}d old · Verify open</span>` : `<span class="tag-pill mono">${timeAgo(job.posted_at || job.first_seen_at)}</span>`}
   `;
 
   const dims = job.match_breakdown?.dimensions || {};
@@ -1279,7 +1769,7 @@ async function openJobDrawer(jobId) {
   $('#d-match-panel').innerHTML = `
     <div style="display:flex; justify-content:space-between; align-items:center; margin-bottom:10px;">
       <strong style="font-size:0.86rem;">Match Breakdown</strong>
-      <span class="mono" style="font-size:0.86rem; font-weight:600;">${job.match_score} / 100</span>
+      <span class="mono" style="font-size:0.86rem; font-weight:600;">${job.match_score} / 100 · ${esc(fit.label)}</span>
     </div>
     ${dimItems
       .map(([label, d]) => {
@@ -1295,6 +1785,15 @@ async function openJobDrawer(jobId) {
       })
       .join('')}
   `;
+
+  const atsGapEl = $('#d-ats-gap');
+  if (atsGapEl) {
+    atsGapEl.innerHTML = renderAtsGapBox(outreach);
+    $('#btn-copy-missing-kw')?.addEventListener('click', () => {
+      const kws = (outreach?.atsCoverage?.missing || []).join(', ');
+      if (kws) copyText(kws, 'Missing JD keywords copied');
+    });
+  }
 
   const mp = job.match_breakdown?.matchedPrimary || [];
   const ms = job.match_breakdown?.matchedSecondary || [];
@@ -1313,16 +1812,17 @@ async function openJobDrawer(jobId) {
 
   $('#d-description').innerHTML = job.description_html || `<p>${esc(job.description_text || 'No description provided.')}</p>`;
 
-  $$('.drawer-tab').forEach((t) => t.classList.toggle('active', t.dataset.dtab === 'overview'));
-  $$('.drawer-subpanel').forEach((p) => p.classList.toggle('active', p.id === 'dpanel-overview'));
+  renderOutreachPanel(job, outreach, draft);
+  switchDrawerTab(tab);
 
-  document.body.classList.toggle('inspector-split', state.tab === 'feed' || state.tab === 'fresh');
+  document.body.classList.toggle('inspector-split', ['feed', 'fresh', 'startups', 'internshala'].includes(state.tab));
   $('#drawer-backdrop').classList.remove('hidden');
   $('#job-drawer').classList.remove('hidden');
 }
 
 function closeDrawer() {
   state.activeJobId = null;
+  state.activeJobData = null;
   document.body.classList.remove('inspector-split');
   $('#drawer-backdrop').classList.add('hidden');
   $('#job-drawer').classList.add('hidden');
@@ -1338,7 +1838,7 @@ const CRM_STAGES = [
 ];
 
 async function loadCrmBoard() {
-  const data = await api('/api/jobs?seniority=all&roleCategory=all&status=saved,applied,screen,interview,offer,rejected&limit=200&hideDismissed=false');
+  const data = await api('/api/jobs?seniority=all&roleCategory=all&locationPriority=all&status=saved,applied,screen,interview,offer,rejected&limit=200&hideDismissed=false');
   const jobs = data.jobs || [];
   const board = $('#kanban-board');
 
@@ -1355,20 +1855,30 @@ async function loadCrmBoard() {
             colJobs.length === 0
               ? '<div class="muted small">Empty</div>'
               : colJobs
-                  .map(
-                    (j) => `
+                  .map((j) => {
+                    const appliedDays =
+                      j.status === 'applied' && j.applied_at
+                        ? Math.floor((Date.now() - Date.parse(j.applied_at)) / 864e5)
+                        : 0;
+                    const needsFollowUp = j.status === 'applied' && appliedDays >= 5;
+                    return `
                   <div class="kanban-card" data-job-id="${esc(j.id)}">
                     <div class="kanban-card-title">${esc(j.title)}</div>
                     <div class="kanban-card-sub">${esc(j.company)} · <span class="mono">${j.match_score}%</span></div>
+                    ${
+                      needsFollowUp
+                        ? `<div class="kanban-followup mono">Follow up · ${appliedDays}d <button type="button" class="btn-link crm-followup-btn" data-id="${esc(j.id)}" style="margin-left:4px; font-size:0.68rem;">Draft →</button></div>`
+                        : ''
+                    }
                     <div style="display:flex; justify-content:space-between; align-items:center; gap:6px;">
-                      <span class="badge-tag mono">${esc(j.source_type)}</span>
+                      <span class="badge-tag mono">${esc(fmtSourceLabel(j.source_type))}</span>
                       <select class="crm-move-select" data-id="${esc(j.id)}" style="width:auto; padding:3px 6px; font-size:0.73rem;">
                         ${CRM_STAGES.map((st) => `<option value="${st.key}" ${st.key === j.status ? 'selected' : ''}>${esc(st.label)}</option>`).join('')}
                         <option value="new">Back to Feed</option>
                       </select>
                     </div>
-                  </div>`
-                  )
+                  </div>`;
+                  })
                   .join('')
           }
         </div>
@@ -1377,8 +1887,15 @@ async function loadCrmBoard() {
 
   $$('.kanban-card').forEach((card) => {
     card.addEventListener('click', (e) => {
-      if (e.target.closest('.crm-move-select')) return;
+      if (e.target.closest('.crm-move-select, .crm-followup-btn')) return;
       openJobDrawer(card.dataset.jobId);
+    });
+  });
+
+  $$('.crm-followup-btn').forEach((btn) => {
+    btn.addEventListener('click', (e) => {
+      e.stopPropagation();
+      openJobDrawer(btn.dataset.id, { tab: 'outreach', draft: 'followUp' });
     });
   });
 
@@ -1738,6 +2255,8 @@ function handleSseEvent(evt) {
     loadJobs();
     refreshSkillCloud();
     if (state.tab === 'fresh') loadFreshJobs();
+    if (state.tab === 'startups') loadStartupJobs();
+    if (state.tab === 'internshala') loadInternshalaJobs();
     if (state.tab === 'scraper') loadScraperConsole();
   }
 
@@ -1748,6 +2267,7 @@ function handleSseEvent(evt) {
     invalidatePageCache();
     loadJobs();
     if (state.tab === 'fresh') loadFreshJobs();
+    if (state.tab === 'internshala') loadInternshalaJobs();
   }
 
   if (evt.type === 'jobs:high_match') {
@@ -1792,10 +2312,24 @@ function bindEvents() {
   $$('#bento-loc-priority .seg-btn').forEach((btn) => {
     btn.addEventListener('click', () => {
       state.filters.locationPriority = btn.dataset.loc;
+      if (btn.dataset.loc === 'global' || btn.dataset.loc === 'remote') {
+        state.filters.city = '';
+        if ($('#f-city')) $('#f-city').value = '';
+      }
       state.filters.offset = 0;
       syncLocationPriorityUI(btn.dataset.loc);
       loadJobs();
     });
+  });
+
+  $('#f-city')?.addEventListener('change', (e) => {
+    state.filters.city = e.target.value;
+    if (state.filters.city && state.filters.locationPriority === 'global') {
+      state.filters.locationPriority = '';
+      syncLocationPriorityUI('');
+    }
+    state.filters.offset = 0;
+    loadJobs();
   });
 
   let searchTimer = null;
@@ -1808,11 +2342,30 @@ function bindEvents() {
     }, 250);
   });
 
-  // Quick Intent Toggle Pills (Hick's Law)
+  // Quick Intent Toggle Pills
+  $('#qf-direct-ats')?.addEventListener('click', () => {
+    state.filters.directOnly = !state.filters.directOnly;
+    state.filters.offset = 0;
+    loadJobs();
+  });
+
+  $('#qf-fresh20')?.addEventListener('click', () => {
+    state.filters.maxAgeDays = state.filters.maxAgeDays === 20 ? 0 : 20;
+    if ($('#f-max-age')) $('#f-max-age').value = String(state.filters.maxAgeDays);
+    state.filters.offset = 0;
+    loadJobs();
+  });
+
   $('#qf-high-fit').addEventListener('click', () => {
     state.filters.minScore = state.filters.minScore >= 80 ? 0 : 80;
     $('#f-min-score').value = String(state.filters.minScore);
     $('#f-min-score-val').textContent = `${state.filters.minScore}%`;
+    state.filters.offset = 0;
+    loadJobs();
+  });
+
+  $('#qf-contacts')?.addEventListener('click', () => {
+    state.filters.hasContacts = !state.filters.hasContacts;
     state.filters.offset = 0;
     loadJobs();
   });
@@ -1828,6 +2381,8 @@ function bindEvents() {
     state.filters.offset = 0;
     loadJobs();
   });
+
+  $('#btn-jump-internshala')?.addEventListener('click', () => switchTab('internshala'));
 
   // Power-User Home-Row Keyboard Triage (Superhuman / Linear style)
   document.addEventListener('keydown', async (e) => {
@@ -1900,11 +2455,9 @@ function bindEvents() {
       const fn = state.lastUndo;
       state.lastUndo = null;
       await fn();
-    } else if (state.activeJobId && ['1', '2'].includes(e.key)) {
-      const map = { '1': 'overview', '2': 'notes' };
-      const targetTab = map[e.key];
-      $$('.drawer-tab').forEach((t) => t.classList.toggle('active', t.dataset.dtab === targetTab));
-      $$('.drawer-subpanel').forEach((p) => p.classList.toggle('active', p.id === `dpanel-${targetTab}`));
+    } else if (state.activeJobId && ['1', '2', '3'].includes(e.key)) {
+      const map = { '1': 'overview', '2': 'outreach', '3': 'notes' };
+      switchDrawerTab(map[e.key]);
     }
   });
 
@@ -2038,10 +2591,51 @@ function bindEvents() {
       method: 'PATCH',
       body: JSON.stringify({ status: e.target.value }),
     });
+    if ($('#btn-mark-applied')) {
+      $('#btn-mark-applied').textContent = e.target.value === 'applied' ? 'Applied ✓' : 'Mark Applied';
+    }
     invalidatePageCache();
     toast(`Status: ${e.target.value}`);
     loadJobs();
     if (state.tab === 'crm') loadCrmBoard();
+    if (state.tab === 'internshala') loadInternshalaJobs();
+    if (state.tab === 'startups') loadStartupJobs();
+  });
+
+  $('#btn-mark-applied')?.addEventListener('click', async () => {
+    if (!state.activeJobId) return;
+    await api(`/api/jobs/${encodeURIComponent(state.activeJobId)}`, {
+      method: 'PATCH',
+      body: JSON.stringify({ status: 'applied' }),
+    });
+    $('#d-status-select').value = 'applied';
+    $('#btn-mark-applied').textContent = 'Applied ✓';
+    invalidatePageCache();
+    toast('Marked as Applied — tracked in Pipeline');
+    loadJobs();
+    if (state.tab === 'crm') loadCrmBoard();
+    if (state.tab === 'internshala') loadInternshalaJobs();
+    if (state.tab === 'startups') loadStartupJobs();
+  });
+
+  $('#btn-block-company')?.addEventListener('click', async () => {
+    const company = state.activeJobData?.job?.company;
+    if (!company) return;
+    try {
+      const res = await api('/api/profile/block-company', {
+        method: 'POST',
+        body: JSON.stringify({ company }),
+      });
+      invalidatePageCache();
+      closeDrawer();
+      toast(`Blocked ${company} (${res.dismissedCount || 0} open roles hidden)`);
+      loadJobs();
+      if (state.tab === 'internshala') loadInternshalaJobs();
+      if (state.tab === 'startups') loadStartupJobs();
+      if (state.tab === 'fresh') loadFreshJobs();
+    } catch (err) {
+      toast(`Could not block company: ${err.message}`, 'error');
+    }
   });
 
   $('#btn-save-notes').addEventListener('click', async () => {
@@ -2055,9 +2649,24 @@ function bindEvents() {
   });
 
   $('#btn-refresh-crm').addEventListener('click', loadCrmBoard);
+  $('#btn-export-crm-csv')?.addEventListener('click', () => {
+    window.location.href = '/api/export/csv?scope=pipeline';
+  });
 
   $('#btn-refresh-fresh')?.addEventListener('click', loadFreshJobs);
   $('#btn-refresh-startups')?.addEventListener('click', loadStartupJobs);
+  $('#btn-export-startups-csv')?.addEventListener('click', () => {
+    const st = state.startups;
+    const qs = new URLSearchParams({
+      scope: 'startups',
+      locationPriority: st.locationPriority || '',
+      sourceType: st.sourceType || '',
+      q: st.q || '',
+      hasContacts: st.hasContacts ? 'true' : 'false',
+      status: st.untriagedOnly ? 'new' : '',
+    });
+    window.location.href = `/api/export/csv?${qs.toString()}`;
+  });
   $$('#startups-loc-seg .seg-btn').forEach((btn) => {
     btn.addEventListener('click', () => {
       $$('#startups-loc-seg .seg-btn').forEach((b) => b.classList.toggle('active', b === btn));
@@ -2065,10 +2674,81 @@ function bindEvents() {
       loadStartupJobs();
     });
   });
+  $$('#startups-source-seg .seg-btn').forEach((btn) => {
+    btn.addEventListener('click', () => {
+      $$('#startups-source-seg .seg-btn').forEach((b) => b.classList.toggle('active', b === btn));
+      state.startups.sourceType = btn.dataset.src || '';
+      loadStartupJobs();
+    });
+  });
+  let startupSearchTimer = null;
+  $('#startups-search')?.addEventListener('input', (e) => {
+    clearTimeout(startupSearchTimer);
+    startupSearchTimer = setTimeout(() => {
+      state.startups.q = e.target.value;
+      loadStartupJobs();
+    }, 250);
+  });
+  $('#startups-contacts-only')?.addEventListener('change', (e) => {
+    state.startups.hasContacts = e.target.checked;
+    loadStartupJobs();
+  });
   $('#startups-untriaged-only')?.addEventListener('change', (e) => {
     state.startups.untriagedOnly = e.target.checked;
     loadStartupJobs();
   });
+
+  // Dedicated Internshala Tab Controls
+  $('#btn-refresh-internshala')?.addEventListener('click', loadInternshalaJobs);
+  $$('#internshala-scope-seg .seg-btn').forEach((btn) => {
+    btn.addEventListener('click', () => {
+      $$('#internshala-scope-seg .seg-btn').forEach((b) => b.classList.toggle('active', b === btn));
+      state.internshala.seniority = btn.dataset.seniority || 'intern,junior';
+      state.internshala.offset = 0;
+      loadInternshalaJobs();
+    });
+  });
+  $$('#internshala-loc-seg .seg-btn').forEach((btn) => {
+    btn.addEventListener('click', () => {
+      $$('#internshala-loc-seg .seg-btn').forEach((b) => b.classList.toggle('active', b === btn));
+      state.internshala.locationPriority = btn.dataset.loc || '';
+      state.internshala.offset = 0;
+      loadInternshalaJobs();
+    });
+  });
+  let internshalaSearchTimer = null;
+  $('#internshala-search')?.addEventListener('input', (e) => {
+    clearTimeout(internshalaSearchTimer);
+    internshalaSearchTimer = setTimeout(() => {
+      state.internshala.q = e.target.value;
+      state.internshala.offset = 0;
+      loadInternshalaJobs();
+    }, 250);
+  });
+  $('#internshala-sort')?.addEventListener('change', (e) => {
+    state.internshala.sortBy = e.target.value;
+    state.internshala.offset = 0;
+    loadInternshalaJobs();
+  });
+  $('#internshala-has-salary')?.addEventListener('change', (e) => {
+    state.internshala.hasSalaryOnly = e.target.checked;
+    state.internshala.offset = 0;
+    loadInternshalaJobs();
+  });
+  $('#internshala-untriaged-only')?.addEventListener('change', (e) => {
+    state.internshala.untriagedOnly = e.target.checked;
+    state.internshala.offset = 0;
+    loadInternshalaJobs();
+  });
+  $('#btn-internshala-prev')?.addEventListener('click', () => {
+    state.internshala.offset = Math.max(0, state.internshala.offset - state.internshala.limit);
+    loadInternshalaJobs();
+  });
+  $('#btn-internshala-next')?.addEventListener('click', () => {
+    state.internshala.offset += state.internshala.limit;
+    loadInternshalaJobs();
+  });
+
   $('#btn-fresh-scrape')?.addEventListener('click', () => triggerScrape('all'));
   $$('#fresh-window-seg .seg-btn').forEach((btn) => {
     btn.addEventListener('click', () => {
@@ -2090,6 +2770,10 @@ function bindEvents() {
   });
   $('#fresh-untriaged-only')?.addEventListener('change', (e) => {
     state.fresh.untriagedOnly = e.target.checked;
+    loadFreshJobs();
+  });
+  $('#fresh-include-internshala')?.addEventListener('change', (e) => {
+    state.fresh.includeInternshala = e.target.checked;
     loadFreshJobs();
   });
 

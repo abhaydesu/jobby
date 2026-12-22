@@ -639,6 +639,58 @@ export function classifyRoleCategory(title = '', department = '', text = '') {
   return 'other';
 }
 
+/**
+ * Granular engineering/product specialization for quick faceted slicing
+ * (inspired by Rozgar Jobs & SVS Recruiting specialization pills).
+ */
+export function classifySpecialization(title = '', department = '', text = '') {
+  const roleCat = classifyRoleCategory(title, department, text);
+  if (roleCat === 'non_tech' || roleCat === 'other') return 'other';
+
+  const t = String(title || '').trim();
+  const d = String(department || '').trim();
+  const head = String(text || '').slice(0, 1200);
+  const td = `${t} ${d}`;
+
+  if (/\b(full[- ]?stack|mern|mean)\b/i.test(t)) return 'fullstack';
+  if (/\b(front[- ]?end|ui\s+engineer|ui\s+developer|react(?:\.?js)?\s+(?:developer|engineer|intern)|angular\s+(?:developer|engineer|intern)|vue(?:\.?js)?\s+(?:developer|engineer|intern)|next\.?js\s+(?:developer|engineer|intern)|web\s+design(?:er|ing))\b/i.test(t)) {
+    return 'frontend';
+  }
+  if (/\b(android|ios|flutter|react\s+native|mobile\s+(?:app\s+)?(?:engineer|developer|intern|development)|swift|kotlin\s+(?:developer|engineer))\b/i.test(t)) {
+    return 'mobile';
+  }
+  if (/\b(qa\b|sdet\b|quality\s+assurance|quality\s+analyst|(?:manual|automation|software|api|app|mobile)\s+testing|test(?:ing)?\s+(?:engineer|intern|developer)|tester)\b/i.test(t)) {
+    return 'qa';
+  }
+  if (/\b(embedded|firmware|hardware|asic|fpga|verilog|vlsi|iot\b|robotics|kernel|driver|rtos)\b/i.test(t)) {
+    return 'embedded';
+  }
+  if (roleCat === 'devops_sec' || /\b(devops|sre|site\s+reliability|cloud|infra(?:structure)?|platform\s+engineer|security|appsec|infosec|cyber\s*security|devsecops)\b/i.test(t)) {
+    return 'devops_sec';
+  }
+  if (/\b(ai\b|artificial\s+intelligence|machine\s+learning|\bml\b|deep\s+learning|llms?|genai|nlp|computer\s+vision|research\s+(?:engineer|scientist|intern)|applied\s+(?:ai|ml|scientist))\b/i.test(td)) {
+    return 'ai_ml';
+  }
+  if (roleCat === 'ai_data' || /\b(data\s+(?:engineer|analyst|scien(?:tist|ce))|analytics\s+engineer|bi\s+engineer|etl|quant)\b/i.test(td)) {
+    return 'data';
+  }
+  if (roleCat === 'product_design') {
+    return 'product_design';
+  }
+  if (/\b(back[- ]?end|api\s+(?:developer|engineer)|distributed\s+systems|microservices|golang|go\s+(?:developer|engineer)|java\s+(?:developer|engineer)|spring\s*boot|node(?:\.?js)?\s+(?:developer|engineer|intern)|django|fastapi|python\s+(?:developer|engineer|development))\b/i.test(t)) {
+    return 'backend';
+  }
+
+  // Fallback on description stack cues for generic "Software Engineer" / "Web Developer" titles
+  const hasFe = /\b(react|next\.?js|vue|angular|svelte|tailwind|css|frontend|front-end)\b/i.test(head);
+  const hasBe = /\b(node\.?js|express|django|fastapi|spring\s*boot|postgres|mongodb|redis|microservices|rest\s+api|graphql|backend|back-end|golang)\b/i.test(head);
+  if (hasFe && hasBe) return 'fullstack';
+  if (hasFe && !hasBe) return 'frontend';
+  if (hasBe && !hasFe) return 'backend';
+
+  return 'general_swe';
+}
+
 export function extractExperience(text = '', title = '') {
   // Underscores ("Java Lead_Vice President") would otherwise defeat \b word boundaries
   const titleStr = String(title || '').replace(/_/g, ' ');
@@ -853,7 +905,11 @@ export function extractFlags({ sourceType, title = '', salaryMin, isSalaryEstima
   const body = String(text || '');
   const titleAndBody = `${title}\n${body}`;
 
-  const atsTypes = new Set(['greenhouse', 'ashby', 'lever', 'smartrecruiters', 'workable', 'recruitee', 'rippling', 'pinpoint', 'workday', 'oracle_hcm', 'personio', 'teamtailor']);
+  const atsTypes = new Set([
+    'greenhouse', 'ashby', 'lever', 'smartrecruiters', 'workable', 'recruitee',
+    'rippling', 'pinpoint', 'workday', 'oracle_hcm', 'personio', 'teamtailor',
+    'keka', 'zohorecruit', 'freshteam', 'amazon', 'google', 'atlassian',
+  ]);
   if (atsTypes.has(sourceType)) greenFlags.push('Direct ATS Posting');
   if (sourceType === 'simplify') greenFlags.push('Verified Early-Career Feed');
   if (sourceType === 'hackernews' || sourceType === 'yc') greenFlags.push('Direct Startup / Founder Post');
