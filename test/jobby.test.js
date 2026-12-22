@@ -1,6 +1,7 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import http from 'node:http';
+import net from 'node:net';
 import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
@@ -42,13 +43,14 @@ import {
   parseAtlassianListings,
   parseAppleCareersHtml,
   parseInternshalaHtml,
-  parseInstahyreJson,
   parseLinkedInGuestCards,
   scrapeLinkedInGuest,
   extractHnContacts,
 } from '../src/scrapers/aggregators.js';
 import { parseYcPageProps, mapYcPosting, normalizeYcLocation, ycSalaryToText, scrapeYCJobs } from '../src/scrapers/startups.js';
 import { parseCutshortSitemap, selectCutshortCandidates, parseCutshortJobPage } from '../src/scrapers/india.js';
+import { mapUnstopOpportunity, scrapeUnstop } from '../src/scrapers/unstop.js';
+import { saveEmailSyncConfig, scrapeEmailAlerts, getEmailSyncStatus, clearEmailSyncConfig } from '../src/mail-sync.js';
 import { createApp } from '../src/server.js';
 
 test('NLP: HTML stripping and XSS sanitization', () => {
@@ -691,7 +693,7 @@ test('Big Tech parsers normalize real Amazon, Google, Atlassian, and Apple fixtu
   assert.equal(appleJobs[2].seniority, 'intern');
 });
 
-test('Indian boards parsers normalize real Internshala HTML and Instahyre JSON fixtures', () => {
+test('Internshala parser normalizes a real HTML fixture', () => {
   const isHtml = fs.readFileSync(new URL('./fixtures/internshala.html', import.meta.url), 'utf8');
   const isJobs = parseInternshalaHtml(isHtml, { id: 'india-internshala' });
   assert.ok(isJobs.length >= 2);
@@ -701,13 +703,6 @@ test('Indian boards parsers normalize real Internshala HTML and Instahyre JSON f
   assert.equal(isJobs[0].salary_currency, 'INR');
   assert.equal(isJobs[0].is_salary_estimated, false);
   assert.equal(isJobs[0].salary_min, 18000 * 12);
-
-  const ihJson = JSON.parse(fs.readFileSync(new URL('./fixtures/instahyre.json', import.meta.url), 'utf8'));
-  const ihJobs = parseInstahyreJson(ihJson, { id: 'india-instahyre' });
-  assert.equal(ihJobs.length, 3);
-  assert.equal(ihJobs[0].source_type, 'instahyre');
-  assert.equal(ihJobs[0].company, 'D. E. Shaw');
-  assert.ok(ihJobs[0].skills.includes('Python'));
 });
 
 test('LinkedIn guest parser & rate/429 backoff caps work properly', async () => {
@@ -1765,4 +1760,198 @@ test('Internshala separation, specialization/city/directATS/contact filters, out
     await new Promise((resolve) => server.close(resolve));
     db.close();
   }
+});
+
+test('Expiry is per source (even on an empty scrape) with a daily 30-day sweep; blocked companies stay dismissed', () => {
+  const db = initDb(':memory:');
+  const mk = (sourceId, externalId, company) =>
+    normalizeJobPayload({
+      sourceId,
+      sourceType: 'greenhouse',
+      externalId,
+      title: 'Software Engineer Intern',
+      company,
+      location: 'Bengaluru, India',
+      descriptionText: 'React, Node.js. 0-1 years.',
+      applyUrl: `https://boards.greenhouse.io/${company.toLowerCase()}/jobs/${externalId}`,
+    });
+  const a = mk('src-a', 'a1', 'Alpha');
+  const b = mk('src-b', 'b1', 'Beta');
+  upsertJobsBatch(db, [a], 'src-a');
+  upsertJobsBatch(db, [b], 'src-b');
+  const daysAgo = (d) => new Date(Date.now() - d * 86400e3).toISOString();
+  db.prepare('UPDATE jobs SET last_seen_at = ? WHERE id = ?').run(daysAgo(20), a.id);
+  db.prepare('UPDATE jobs SET last_seen_at = ? WHERE id = ?').run(daysAgo(40), b.id);
+  // 0 once expired; a row the prune then deleted (expired + untriaged + unseen > 30 d) counts as inactive too
+  const active = (id) => db.prepare('SELECT is_active FROM jobs WHERE id = ?').get(id)?.is_active ?? 0;
+
+  // A board that now lists nothing still expires its own unseen postings, but not another source's
+  upsertJobsBatch(db, [], 'src-a');
+  assert.equal(active(a.id), 0);
+  assert.equal(active(b.id), 1);
+
+  // src-b is never scraped again: the daily sweep catches it
+  db.prepare("DELETE FROM settings WHERE key = 'last_pruned_at'").run();
+  maybePruneDatabase(db);
+  assert.equal(active(b.id), 0);
+
+  // Blocking a company also dismisses its future postings and keeps them out of alerts
+  blockCompanyInProfile(db, 'gamma');
+  const g = mk('src-c', 'c1', 'Gamma ');
+  const { newIds } = upsertJobsBatch(db, [g], 'src-c');
+  assert.deepEqual(newIds, []);
+  assert.equal(db.prepare('SELECT status FROM jobs WHERE id = ?').get(g.id).status, 'dismissed');
+});
+
+test('Outreach kit: job IDs need a digit; ATS coverage uses every JD skill; article fits the headline', () => {
+  const base = { title: 'SDE Intern', company: 'Acme', apply_url: 'https://acme.com/careers/software-engineer' };
+  assert.equal(generateOutreachKit({ ...base, description_text: 'Job identification is mandatory.' }).jobId, '');
+  assert.equal(generateOutreachKit({ ...base, description_text: 'Job ID will be shared later.' }).jobId, '');
+  assert.equal(generateOutreachKit({ ...base, description_text: 'Requisition ID: R-12345' }).jobId, 'R-12345');
+  assert.equal(generateOutreachKit({ ...base, apply_url: 'https://x.com/jobs/48213' }).jobId, '48213');
+
+  const skills = [...Array.from({ length: 19 }, (_, i) => `Skill${i}`), 'React'];
+  const kit = generateOutreachKit({ ...base, skills }, { primary_skills: ['React'], headline: 'SDE aspirant' });
+  assert.equal(kit.atsCoverage.coveragePct, 5);
+  assert.equal(kit.atsCoverage.missing.length, 19);
+  assert.match(kit.drafts.coldEmail.body, /I'm an SDE aspirant/);
+});
+
+const unstopItem = (over = {}) => ({
+  id: 1, title: 'Software Engineer', type: 'jobs', status: 'LIVE', details: '<p>Build React and Node.js apps.</p>',
+  seo_url: 'https://unstop.com/jobs/software-engineer-acme-1', organisation: { name: 'Acme', public_url: 'c/acme-9' },
+  locations: [{ city: 'Pune' }], workfunction: [{ name: 'Software Development' }], required_skills: [{ skill: 'React' }],
+  jobDetail: { type: 'in_office', show_salary: 1, min_salary: 600000, max_salary: 900000, pay_in: 'annually', currency: 'fa-rupee', paid_unpaid: 'paid' },
+  approved_date: '2026-12-15 17:02:32 GMT+0530', end_date: new Date(Date.now() + 5 * 864e5).toISOString(),
+  regnRequirements: { eligibility: JSON.stringify({ sector: ['fresher', 'corporates'], experience: ['1 year'] }) },
+  ...over,
+});
+
+test('Unstop: level, pay, location and deadline map; closed, non-tech and experienced roles are handled', async () => {
+  const job = mapUnstopOpportunity(unstopItem());
+  assert.equal(job.seniority, 'junior');
+  assert.equal(job.salary_min, 600000);
+  assert.equal(job.salary_max, 900000);
+  assert.equal(job.salary_currency, 'INR');
+  assert.equal(job.location, 'Pune, India');
+  assert.equal(job.posted_at, '2026-12-15T11:32:32.000Z');
+  assert.ok(Date.parse(job.deadline_at) > Date.now());
+
+  const intern = mapUnstopOpportunity(unstopItem({
+    type: 'internships', title: 'Web Development Internship', locations: [],
+    jobDetail: { type: 'wfh', show_salary: 1, min_salary: 8000, max_salary: 10000, pay_in: 'monthly', currency: 'fa-rupee' },
+  }));
+  assert.equal(intern.seniority, 'intern');
+  assert.equal(intern.work_mode, 'remote');
+  assert.equal(intern.salary_min, 96000);
+
+  const elig = (e) => ({ regnRequirements: { eligibility: JSON.stringify(e) } });
+  const experienced = mapUnstopOpportunity(unstopItem(elig({ sector: ['corporates'], experience: ['3 years', '5 years'] })));
+  assert.equal(experienced.experience_min, 3);
+  assert.notEqual(experienced.seniority, 'junior');
+  // "Fresher" ticked, but the text asks for 3+ years
+  assert.notEqual(mapUnstopOpportunity(unstopItem({ details: '<p>Minimum 3 years of experience required.</p>' })).seniority, 'junior');
+  assert.equal(mapUnstopOpportunity(unstopItem({ end_date: '2020-01-01T00:00:00Z' })), null);
+  assert.equal(mapUnstopOpportunity(unstopItem({ title: 'Inside Sales Executive', workfunction: [{ name: 'Sales' }] })), null);
+
+  // Duplicates across searches collapse; a 429 keeps what was already read
+  let calls = 0;
+  const jobs = await scrapeUnstop({ id: 'india-unstop' }, {
+    delayMs: 0, sleepImpl: async () => {}, internshipTerms: [], jobTerms: ['a', 'b', 'c', 'd'],
+    fetchImpl: async () => (++calls <= 2 ? new Response(JSON.stringify({ data: { last_page: 1, data: [unstopItem()] } })) : new Response('', { status: 429 })),
+  });
+  assert.equal(jobs.length, 1);
+});
+
+test('Deadlines: a passed one expires the job; "Closing soon" sorts by it; old postings rank below recent ones', () => {
+  const db = initDb(':memory:');
+  const a = mapUnstopOpportunity(unstopItem(), { id: 'india-unstop' });
+  const b = mapUnstopOpportunity(unstopItem({ id: 2, title: 'Frontend Developer', seo_url: 'https://unstop.com/jobs/frontend-developer-acme-2', end_date: new Date(Date.now() + 864e5).toISOString() }), { id: 'india-unstop' });
+  upsertJobsBatch(db, [a, b], 'india-unstop');
+  assert.deepEqual(queryJobs(db, { sortBy: 'deadline' }).jobs.map((j) => j.title), ['Frontend Developer', 'Software Engineer']);
+
+  db.prepare('UPDATE jobs SET match_score = 90, posted_at = ? WHERE id = ?').run(new Date(Date.now() - 90 * 864e5).toISOString(), a.id);
+  db.prepare('UPDATE jobs SET match_score = 75, posted_at = ? WHERE id = ?').run(new Date().toISOString(), b.id);
+  assert.equal(queryJobs(db, { sortBy: 'match' }).jobs[0].id, b.id);
+
+  db.prepare('UPDATE jobs SET deadline_at = ? WHERE id = ?').run(new Date(Date.now() - 1000).toISOString(), b.id);
+  assert.deepEqual(queryJobs(db, {}).jobs.map((j) => j.id), [a.id]); // hidden before any scrape runs
+  db.prepare("UPDATE jobs SET status = 'saved' WHERE id = ?").run(b.id);
+  assert.equal(queryJobs(db, { status: 'saved' }).total, 1); // but a saved role stays
+  db.prepare("UPDATE jobs SET status = 'new' WHERE id = ?").run(b.id);
+  expireStaleJobs(db, 14, 'india-unstop');
+  assert.deepEqual(queryJobs(db, {}).jobs.map((j) => j.id), [a.id]);
+  db.close();
+});
+
+test('Email sync: read-only IMAP import from known senders, resumes by UID, never exposes the password', async () => {
+  const mail = (id, title) => [
+    'From: Naukri <alerts@naukri.com>', 'Subject: New jobs for you', 'Content-Type: text/html; charset=utf-8', '',
+    `<a href="https://www.naukri.com/job-listings-x-${id}?src=mail${id}">Apply now</a>`,
+    `<a href="https://www.naukri.com/job-listings-x-${id}?src=t${id}">${title}</a><p>Acmé Labs</p><p>Pune</p>`,
+  ].join('\r\n');
+  const inbox = new Map([[5, mail(5, 'Software Engineer Fresher')], [9, mail(9, 'React Developer Intern')]]);
+  const seen = [];
+  const server = net.createServer((sock) => {
+    sock.on('error', () => {});
+    sock.write('* OK ready\r\n');
+    sock.on('data', (d) => {
+      for (const line of d.toString().split('\r\n').filter(Boolean)) {
+        seen.push(line);
+        const [tag, ...rest] = line.split(' ');
+        const cmd = rest.join(' ');
+        if (cmd.startsWith('LOGIN')) sock.write(cmd.includes('"goodpass"') ? `${tag} OK\r\n` : `${tag} NO [AUTHENTICATIONFAILED] Invalid credentials\r\n`);
+        else if (cmd.startsWith('EXAMINE')) sock.write(`* OK [UIDVALIDITY 77] ok\r\n${tag} OK [READ-ONLY]\r\n`);
+        else if (cmd.startsWith('UID SEARCH')) sock.write(`* SEARCH ${[...inbox.keys()].join(' ')}\r\n${tag} OK\r\n`);
+        else if (cmd.startsWith('UID FETCH')) {
+          const body = Buffer.from(inbox.get(Number(rest[2])));
+          const out = Buffer.concat([Buffer.from(`* 1 FETCH (UID ${rest[2]} BODY[] {${body.length}}\r\n`), body, Buffer.from(`)\r\n${tag} OK\r\n`)]);
+          sock.write(out.subarray(0, 70)); // split mid-literal
+          setImmediate(() => sock.write(out.subarray(70)));
+        }
+      }
+    });
+  });
+  await new Promise((r) => server.listen(0, '127.0.0.1', r));
+  const connectImpl = () => net.connect(server.address().port, '127.0.0.1');
+  const db = initDb(':memory:');
+  try {
+    assert.deepEqual(await scrapeEmailAlerts({ id: 'email-import', db }, { connectImpl }), []);
+    await assert.rejects(saveEmailSyncConfig(db, { user: 'me@example.com', password: 'nope' }, { connectImpl }), /Invalid credentials/);
+    await assert.rejects(saveEmailSyncConfig(db, { user: 'me\r\nJ9 DELETE x', password: 'goodpass' }, { connectImpl }), /Invalid character/);
+    assert.equal(getEmailSyncStatus(db).configured, false);
+
+    const status = await saveEmailSyncConfig(db, { user: 'me@example.com', password: 'good pass' }, { connectImpl });
+    assert.equal(status.configured, true);
+    assert.ok(!JSON.stringify(status).includes('goodpass'));
+
+    const jobs = await scrapeEmailAlerts({ id: 'email-import', db }, { connectImpl });
+    assert.deepEqual(jobs.map((j) => j.title), ['Software Engineer Fresher', 'React Developer Intern']);
+    assert.equal(jobs[0].company, 'Acmé Labs');
+    assert.equal(jobs[0].apply_url, 'https://www.naukri.com/job-listings-x-5');
+    assert.deepEqual(await scrapeEmailAlerts({ id: 'email-import', db }, { connectImpl }), []); // nothing newer
+    assert.match(seen.filter((l) => l.includes('UID SEARCH')).at(-1), /UID 10:\* SINCE .*FROM "naukri\.com"/);
+    assert.ok(!seen.some((l) => /\b(SELECT|STORE|DELETE|EXPUNGE)\b/.test(l)));
+    assert.equal(clearEmailSyncConfig(db).configured, false);
+  } finally {
+    db.close();
+    server.close();
+  }
+});
+
+test('LinkedIn: each run adds two rotating cities after the core searches', async () => {
+  const db = initDb(':memory:');
+  const run = async () => {
+    const locs = [];
+    await scrapeLinkedInGuest({ id: 'agg-linkedin-guest', db }, {
+      keywords: ['SDE 1'], delayMs: 0, sleepImpl: async () => {},
+      fetchImpl: async (url) => { locs.push(new URL(url).searchParams.get('location')); return new Response('<ul></ul>'); },
+    });
+    return locs;
+  };
+  assert.deepEqual(await run(), ['Bengaluru', 'India', 'Hyderabad', 'Pune']);
+  assert.deepEqual(await run(), ['Bengaluru', 'India', 'Gurugram', 'Chennai']);
+  assert.deepEqual(await run(), ['Bengaluru', 'India', 'Mumbai', 'Noida']);
+  assert.deepEqual(await run(), ['Bengaluru', 'India', 'Hyderabad', 'Pune']);
+  db.close();
 });

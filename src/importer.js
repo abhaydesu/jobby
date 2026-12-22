@@ -19,7 +19,7 @@ function stripTags(html = '') {
       .replace(/<style[\s\S]*?<\/style>/gi, ' ')
       .replace(/<script[\s\S]*?<\/script>/gi, ' ')
       .replace(/<br\s*\/?>/gi, '\n')
-      .replace(/<\/(tr|p|div|li|td|h[1-6])>/gi, '\n')
+      .replace(/<\/?(tr|p|div|li|td|h[1-6])(?:\s[^>]*)?>/gi, '\n')
       .replace(/<[^>]+>/g, ' ')
   )
     .replace(/[ \t]+/g, ' ')
@@ -128,6 +128,9 @@ function splitMbox(raw = '') {
 
 const NOISE_LINK_RX = /\b(unsubscribe|privacy|manage alerts|email settings|help center|view in browser|edit alert|see all jobs|update your preferences|opt out|logo|avatar)\b/i;
 
+// Buttons link to the same job as its title, but would become the job's title if they came first
+const BUTTON_LABEL_RX = /^(?:view|apply|see|open|show|save|easy apply|know more|read more|learn more)(?:\s+(?:now|job|jobs|details|here|more|this|the|all|internship|on|with|to|\w+))?\W*$/i;
+
 function inferProviderFromUrlOrMeta(url, meta) {
   const u = String(url || '').toLowerCase();
   const metaBlob = `${meta?.from || ''} ${meta?.subject || ''}`.toLowerCase();
@@ -135,6 +138,8 @@ function inferProviderFromUrlOrMeta(url, meta) {
   if (u.includes('naukri.com')) return 'naukri_email';
   if (u.includes('wellfound.com') || u.includes('angel.co')) return 'wellfound_email';
   if (u.includes('internshala.com')) return 'internshala_email';
+  if (u.includes('instahyre.com')) return 'instahyre_email';
+  if (u.includes('cutshort.io')) return 'cutshort';
   if (metaBlob.includes('linkedin')) return 'linkedin_email';
   if (metaBlob.includes('naukri')) return 'naukri_email';
   if (metaBlob.includes('wellfound')) return 'wellfound_email';
@@ -146,10 +151,15 @@ function isJobAlertLink(href, label, meta) {
   const u = String(href || '');
   if (!/^https?:\/\//i.test(u)) return false;
   if (NOISE_LINK_RX.test(label) || NOISE_LINK_RX.test(u)) return false;
+  if (BUTTON_LABEL_RX.test(label)) return false;
   if (/linkedin\.com\/(?:comm\/)?jobs\/view\//i.test(u)) return true;
   if (/naukri\.com\/job-listings/i.test(u)) return true;
   if (/wellfound\.com\/(?:jobs|l)\//i.test(u)) return true;
   if (/internshala\.com\/(?:internship|job)\/detail/i.test(u)) return true;
+  if (/instahyre\.com\/job-\d+/i.test(u)) return true;
+  if (/foundit\.in\/job\//i.test(u)) return true;
+  if (/cutshort\.io\/job\//i.test(u)) return true;
+  if (/indeed\.com\/(?:viewjob|rc\/clk|pagead\/clk)/i.test(u)) return true;
   if (detectAllAtsFromText(u).length > 0) return true;
   const metaBlob = `${meta?.subject || ''} ${meta?.from || ''}`.toLowerCase();
   if (/(job alert|jobs for you|recommended jobs|internships|new jobs)/i.test(metaBlob) && label.length >= 6 && label.length <= 120) {
@@ -189,6 +199,10 @@ function cleanTrackingUrl(rawUrl) {
     if (parsed.hostname.includes('linkedin.com') && /\/jobs\/view\/(\d+)/.test(parsed.pathname)) {
       const idMatch = /\/jobs\/view\/(\d+)/.exec(parsed.pathname);
       return `https://www.linkedin.com/jobs/view/${idMatch[1]}`;
+    }
+    // Per-email tracking parameters would make the same job look new in every alert
+    if (/(?:^|\.)(?:naukri\.com|internshala\.com|instahyre\.com|foundit\.in|cutshort\.io|wellfound\.com)$/i.test(parsed.hostname)) {
+      return `${parsed.origin}${parsed.pathname}`;
     }
     return parsed.toString();
   } catch {

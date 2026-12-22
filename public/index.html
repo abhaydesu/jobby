@@ -73,12 +73,12 @@
             <span class="status-led" id="daemon-dot"></span>
             <span class="mono" id="daemon-label">Ready</span>
           </div>
-          <button class="btn btn-primary" id="btn-global-scrape">
+          <button class="btn btn-primary" id="btn-global-scrape" aria-label="Scrape now">
             <svg width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
               <path d="M21 12a9 9 0 1 1-2.64-6.36" />
               <polyline points="21 3 21 9 15 9" />
             </svg>
-            Scrape
+            <span class="btn-label">Scrape</span>
           </button>
           <button class="btn btn-ghost btn-icon-only" id="btn-theme-toggle" title="Toggle Dark/Light Theme" aria-label="Toggle Theme">
             <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.75" stroke-linecap="round" stroke-linejoin="round">
@@ -110,46 +110,29 @@
       <section class="tab-panel active" id="panel-feed">
         <div class="command-deck">
           <div class="deck-top">
-            <div class="deck-heading">
-              <h1 class="deck-title">Internships &amp; New-Grad Roles</h1>
-              <p class="deck-subtitle">Bengaluru &amp; Remote prioritized · Internshala separated into its own tab · <span class="mono" id="kpi-role-split">0 intern · 0 grad</span></p>
-            </div>
-            <div class="kpi-strip">
-              <div class="kpi-item">
-                <span class="kpi-label">Active</span>
-                <div class="kpi-val-row">
-                  <span class="kpi-val mono" id="kpi-total">0</span>
-                </div>
-              </div>
-              <span class="kpi-sep" aria-hidden="true"></span>
-              <div class="kpi-item">
-                <span class="kpi-label">Bengaluru / Remote</span>
-                <div class="kpi-val-row">
-                  <span class="kpi-val mono"><span id="kpi-blr">0</span> · <span id="kpi-remote">0</span></span>
-                </div>
-              </div>
-              <span class="kpi-sep" aria-hidden="true"></span>
-              <div class="kpi-item">
-                <span class="kpi-label">Fit ≥ 80%</span>
-                <div class="kpi-val-row">
-                  <span class="kpi-val mono" id="kpi-high">0</span>
-                </div>
-              </div>
-              <span class="kpi-sep" aria-hidden="true"></span>
-              <div class="kpi-item">
-                <span class="kpi-label">Fresh 24h</span>
-                <div class="kpi-val-row">
-                  <span class="kpi-val mono" id="kpi-new">0</span>
-                  <span class="kpi-sub mono"><span id="kpi-sources">0</span> · <span id="kpi-tracked">0</span></span>
-                </div>
-              </div>
-            </div>
+            <h1 class="deck-title">Internships &amp; New-Grad Roles</h1>
+            <p class="deck-summary">
+              <span><strong id="kpi-total">0</strong> open</span>
+              <span><strong id="kpi-blr">0</strong> Bengaluru</span>
+              <span><strong id="kpi-remote">0</strong> remote</span>
+              <button type="button" class="summary-link" id="sum-high" title="Show only roles that fit 80% or better"><strong id="kpi-high">0</strong> strong fits</button>
+              <button type="button" class="summary-link" id="sum-new" title="Open Fresh"><strong id="kpi-new">0</strong> new today</button>
+              <button type="button" class="summary-link urgent hidden" id="sum-closing" title="Sort by application deadline"><strong id="kpi-closing">0</strong> closing in 3 days</button>
+            </p>
           </div>
 
           <div class="deck-controls">
+            <div class="deck-search-row">
+              <div class="search-wrap">
+                <input type="text" id="f-search" placeholder="Search title, company or skill" aria-label="Search openings" />
+                <kbd class="kbd-hint mono">⌘K</kbd>
+              </div>
+              <button type="button" class="btn btn-secondary filters-toggle" id="btn-filters-toggle" aria-controls="filter-rail" aria-expanded="false">
+                Filters <span class="nav-badge mono hidden" id="filters-active-count">0</span>
+              </button>
+            </div>
             <div class="control-cluster">
-              <span class="cluster-label">Scope</span>
-              <div class="segmented-bar" id="bento-role-scope">
+              <div class="segmented-bar" id="bento-role-scope" role="group" aria-label="Experience level">
                 <button class="seg-btn active" data-seniority="intern,junior">Intern &amp; Fresher</button>
                 <button class="seg-btn" data-seniority="intern">Internships</button>
                 <button class="seg-btn" data-seniority="junior">New Grad / SDE-1</button>
@@ -158,8 +141,7 @@
               </div>
             </div>
             <div class="control-cluster">
-              <span class="cluster-label">Location</span>
-              <div class="segmented-bar" id="bento-loc-priority">
+              <div class="segmented-bar" id="bento-loc-priority" role="group" aria-label="Location">
                 <button class="seg-btn active" data-loc="" title="Bengaluru, India and remote roles open to India">Reachable</button>
                 <button class="seg-btn" data-loc="bangalore">Bengaluru</button>
                 <button class="seg-btn" data-loc="remote">Remote</button>
@@ -185,41 +167,33 @@
         </div>
 
         <div class="workspace-grid">
-          <aside class="filter-rail">
+          <aside class="filter-rail" id="filter-rail">
             <div class="rail-head">
               <span class="eyebrow mono">FILTERS</span>
               <button class="btn-link" id="btn-reset-filters">Reset</button>
             </div>
 
             <div class="filter-group">
-              <label for="f-search">Search</label>
-              <div class="search-wrap">
-                <input type="text" id="f-search" placeholder="Title, company, skill..." />
-                <kbd class="kbd-hint mono">⌘K</kbd>
-              </div>
-            </div>
-
-            <div class="filter-group">
-              <label>Quick Intent</label>
+              <label>Quick filters</label>
               <div class="intent-grid">
                 <button class="intent-btn" id="qf-direct-ats" type="button" title="Only jobs straight from official company career pages (ATS)">
-                  <span class="dot accent"></span> Direct Careers (ATS)
+                  <span class="dot accent"></span> Company site
                   <span class="intent-count mono" id="qf-direct-count"></span>
                 </button>
                 <button class="intent-btn" id="qf-fresh20" type="button" title="Hide postings older than 20 days to avoid ghost jobs">
-                  <span class="dot positive"></span> Fresh (≤20d)
+                  <span class="dot positive"></span> Last 20 days
                 </button>
                 <button class="intent-btn" id="qf-high-fit" type="button">
-                  <span class="dot positive"></span> Fit ≥ 80%
+                  <span class="dot positive"></span> Fit 80%+
                 </button>
                 <button class="intent-btn" id="qf-contacts" type="button" title="Roles with direct founder, hiring manager, or email contacts">
-                  <span class="dot accent"></span> Direct Contact
+                  <span class="dot accent"></span> Has contact
                 </button>
                 <button class="intent-btn" id="qf-disclosed" type="button">
-                  <span class="dot accent"></span> Disclosed Pay
+                  <span class="dot accent"></span> Pay listed
                 </button>
                 <button class="intent-btn" id="qf-saved" type="button">
-                  <span class="dot muted"></span> Saved Only
+                  <span class="dot muted"></span> Saved
                 </button>
               </div>
             </div>
@@ -252,8 +226,7 @@
                 </div>
               </div>
               <div class="source-rail-hint">
-                <span>Internshala hidden by default.</span>
-                <button type="button" class="btn-link" id="btn-jump-internshala">Open Internshala →</button>
+                <button type="button" class="btn-link" id="btn-jump-internshala">Internshala has its own tab →</button>
               </div>
             </div>
 
@@ -354,11 +327,12 @@
             <div class="feed-bar">
               <div class="feed-count mono" id="feed-count-text">Loading openings...</div>
               <div class="feed-controls">
-                <label class="inline-label" for="f-sort">Order</label>
+                <label class="inline-label" for="f-sort">Sort</label>
                 <select id="f-sort">
-                  <option value="match">Priority (BLR &amp; Remote) + Fit</option>
+                  <option value="match">Best for you</option>
+                  <option value="deadline">Closing soonest</option>
                   <option value="score">Highest Match Score</option>
-                  <option value="newest">Priority + Newest</option>
+                  <option value="newest">Newest</option>
                   <option value="salary">Highest Stipend / Salary</option>
                   <option value="company">Company A–Z</option>
                 </select>
@@ -590,6 +564,10 @@
               <button class="btn btn-secondary" id="btn-test-alert" type="button">Test alert</button>
             </div>
             <p class="muted small">Alerts appear while a Jobby tab is open (it can be in the background). Turn them on with the bell in the top bar.</p>
+            <div class="divider"></div>
+            <h4>Job-alert emails</h4>
+            <p class="muted small">Naukri, Wellfound and Instahyre can't be scraped, but they email you matches. Connect your inbox and Jobby adds those roles every hour. It only reads mail from job boards, and never changes your mailbox.</p>
+            <div id="email-sync-box"></div>
           </div>
 
           <div class="panel-box">

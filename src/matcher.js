@@ -430,15 +430,18 @@ export function parseResumeText(resumeText = '') {
 function extractReadableJobId(job = {}) {
   const ext = String(job.external_id || '').trim();
   const desc = String(job.description_text || '');
-  const reqMatch = /\b(?:job\s*id|req(?:uisition)?\s*(?:id|#)|reference\s*(?:id|#))\s*[:#-]?\s*([A-Z0-9][A-Z0-9_-]{2,20})\b/i.exec(desc);
+  const reqMatch = /\b(?:job\s*id|req(?:uisition)?\s*(?:id|#)|reference\s*(?:id|#))(?![a-z])\s*[:#-]?\s*((?=[A-Z_-]*\d)[A-Z0-9][A-Z0-9_-]{2,20})\b/i.exec(desc);
   if (reqMatch) return reqMatch[1];
   if (ext && !/^https?:\/\//i.test(ext) && ext.length <= 28 && !/\s/.test(ext)) {
     return ext;
   }
   const url = String(job.apply_url || '');
-  const urlId = /(?:jobs|positions|view|jobdetails|Careers)\/([A-Za-z0-9_-]{4,24})/i.exec(url);
+  const urlId = /(?:jobs|positions|view|jobdetails|careers)\/((?=[A-Za-z_-]*\d)[A-Za-z0-9_-]{4,24})(?:[/?#]|$)/i.exec(url);
   return urlId ? urlId[1] : '';
 }
+
+// A resume bullet that starts with one of these reads naturally after "Recently, I …"
+const ACTION_VERB_RX = /^(built|designed|developed|shipped|architected|implemented|reduced|improved|scaled|created|deployed|led|wrote|automated|optimi[sz]ed|migrated|launched|contributed)\b/i;
 
 function extractResumeHighlight(resumeText = '', matchedSkills = []) {
   const lines = String(resumeText || '')
@@ -452,7 +455,8 @@ function extractResumeHighlight(resumeText = '', matchedSkills = []) {
       const l = line.toLowerCase();
       let pts = 0;
       for (const sk of lowerSkills) if (l.includes(sk)) pts += 2;
-      if (/\b(built|designed|developed|shipped|architected|implemented|reduced|improved|scaled|created|deployed)\b/i.test(line)) pts += 2;
+      if (ACTION_VERB_RX.test(line)) pts += 3;
+      else if (/\b(built|designed|developed|shipped|architected|implemented|reduced|improved|scaled|created|deployed)\b/i.test(line)) pts += 2;
       if (/\d+%|\d+x|\d+\+/.test(line)) pts += 1;
       return { line, pts };
     })
@@ -479,10 +483,15 @@ const PREP_TOPIC_MAP = [
 export function generateOutreachKit(job = {}, profile = {}) {
   const bd = job.match_breakdown || {};
   const matched = [...(bd.matchedPrimary || []), ...(bd.matchedSecondary || [])];
-  const missing = bd.missingJobSkills || [];
   const jobSkills = Array.isArray(job.skills) ? job.skills : [];
+  const profileSkills = new Set(
+    [...(profile?.primary_skills || []), ...(profile?.secondary_skills || [])].map((s) => String(s).trim().toLowerCase())
+  );
+  // The stored breakdown caps missingJobSkills at 12, which overstates coverage on long JDs
+  const missingAll = jobSkills.filter((s) => !profileSkills.has(String(s).toLowerCase()));
+  const missing = missingAll.length ? missingAll : bd.missingJobSkills || [];
   const totalJobSkills = jobSkills.length;
-  const matchedCount = totalJobSkills > 0 ? Math.max(0, totalJobSkills - missing.length) : matched.length;
+  const matchedCount = totalJobSkills > 0 ? Math.max(0, totalJobSkills - missingAll.length) : matched.length;
   const coveragePct = totalJobSkills > 0 ? Math.min(100, Math.round((matchedCount / totalJobSkills) * 100)) : null;
 
   const contacts = Array.isArray(job.contacts) ? job.contacts : [];
@@ -496,6 +505,15 @@ export function generateOutreachKit(job = {}, profile = {}) {
   const candidateName =
     profile?.name && !/^final-year student profile$/i.test(profile.name.trim()) ? profile.name.trim() : '[Your Name]';
   const candidateHeadline = profile?.headline || 'final-year CS student & software engineer';
+  // "I'm a final-year CS student…" / "I'm an SDE…": keep acronyms and stack names as written
+  const headlinePhrase = /^[A-Z][a-z]/.test(candidateHeadline)
+    ? candidateHeadline.charAt(0).toLowerCase() + candidateHeadline.slice(1)
+    : candidateHeadline;
+  const startsWithAcronym = /^[A-Z]{2,}\b/.test(headlinePhrase); // "SDE", "ML", "CS": read letter by letter
+  const useAn = startsWithAcronym
+    ? /^[AEFHILMNORSX]/.test(headlinePhrase)
+    : /^[aeiou]/i.test(headlinePhrase) && !/^(uni|use|eu)/i.test(headlinePhrase);
+  const iAm = `I'm ${useAn ? 'an' : 'a'} ${headlinePhrase}`;
   const company = String(job.company || 'your team').trim();
   const title = String(job.title || 'Software Engineer').trim();
   const jobId = extractReadableJobId(job);
@@ -515,9 +533,13 @@ export function generateOutreachKit(job = {}, profile = {}) {
     '',
     `I came across the ${title} opening${idRef} at ${company} and wanted to reach out directly.`,
     topStack
-      ? `I'm a ${candidateHeadline.toLowerCase()} working primarily with ${topStack}.`
-      : `I'm a ${candidateHeadline.toLowerCase()} excited about what ${company} is building.`,
-    highlight ? `Recently, I ${highlight.charAt(0).toLowerCase()}${highlight.slice(1).replace(/\.$/, '')}.` : '',
+      ? `${iAm} working primarily with ${topStack}.`
+      : `${iAm} excited about what ${company} is building.`,
+    highlight
+      ? ACTION_VERB_RX.test(highlight)
+        ? `Recently, I ${highlight.charAt(0).toLowerCase()}${highlight.slice(1).replace(/\.$/, '')}.`
+        : `One thing I've worked on: ${highlight.replace(/\.$/, '')}.`
+      : '',
     `I'd love to share my resume/GitHub and briefly chat if my background looks relevant for the role.`,
     '',
     `Best,`,

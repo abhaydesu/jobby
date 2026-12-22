@@ -869,84 +869,6 @@ export async function scrapeInternshala(source) {
   return out;
 }
 
-export function parseInstahyreJson(data, source = {}, explicitSeniority = null) {
-  const objects = Array.isArray(data?.objects) ? data.objects : [];
-  return objects
-    .filter((o) => o && o.title && (o.public_url || o.id))
-    .map((o) => {
-      const company = o.employer?.company_name || 'Instahyre Company';
-      const logo = o.employer?.profile_image_src || '';
-      const keywords = Array.isArray(o.keywords) ? o.keywords.filter(Boolean) : [];
-      const loc = o.locations || 'India';
-      const desc = [
-        o.employer?.instahyre_note || o.employer?.company_tagline || '',
-        keywords.length ? `Tech stack: ${keywords.join(', ')}.` : '',
-      ]
-        .filter(Boolean)
-        .join('\n');
-      return normalizeJobPayload({
-        sourceId: source.id || 'india-instahyre',
-        sourceType: 'instahyre',
-        externalId: o.id || o.public_url,
-        title: o.title,
-        company,
-        companyLogo: logo,
-        location: loc,
-        explicitRemote: /\bremote|work from home\b/i.test(loc),
-        explicitSeniority,
-        descriptionText: desc,
-        tags: keywords,
-        applyUrl: o.public_url || `https://www.instahyre.com/job-${o.id}/`,
-        companyUrl: 'https://www.instahyre.com/',
-      });
-    });
-}
-
-// Instahyre's public search API. The useful filters (verified Nov 2026) are
-// `experience_level` (entry_level | internship) and repeated `job_functions` ids:
-//   1 = Full-Stack, 3 = Frontend/Web, 10 = Backend, 76 = Other Software Development.
-// Without them the endpoint returns the full ~44k-job firehose, mostly senior and non-tech.
-// The API rejects (HTTP 400) more than three job_functions per request, hence two groups.
-const INSTAHYRE_SWE_FUNCTION_GROUPS = [[1, 3, 10], [76]];
-
-export async function scrapeInstahyre(source) {
-  const opts = { ...aggOpts(source, 25000), minGapMs: 1500 };
-  const base = 'https://www.instahyre.com/api/v1/job_search';
-  const queries = [];
-  for (const group of INSTAHYRE_SWE_FUNCTION_GROUPS) {
-    const fn = group.map((id) => `job_functions=${id}`).join('&');
-    for (const off of [0, 35, 70]) {
-      queries.push({ url: `${base}?experience_level=entry_level&${fn}&offset=${off}`, seniority: 'junior', group: `entry-${fn}` });
-    }
-    queries.push({ url: `${base}?experience_level=internship&${fn}&offset=0`, seniority: 'intern', group: `intern-${fn}` });
-  }
-  const seen = new Set();
-  const out = [];
-  let anyOk = false;
-  let firstErr = null;
-  const exhausted = new Set();
-  // Sequential: Instahyre rate-limits bursts quickly
-  for (const q of queries) {
-    if (exhausted.has(q.group)) continue;
-    try {
-      const data = await fetchJson(q.url, opts);
-      anyOk = true;
-      for (const job of parseInstahyreJson(data, source, q.seniority)) {
-        if (!seen.has(job.external_id)) {
-          seen.add(job.external_id);
-          out.push(job);
-        }
-      }
-      if (!data?.meta?.next) exhausted.add(q.group);
-    } catch (err) {
-      firstErr ??= err;
-      exhausted.add(q.group);
-    }
-  }
-  if (!anyOk && firstErr) throw firstErr;
-  return out;
-}
-
 export function parseLinkedInGuestCards(html = '', source = {}, detailMap = new Map()) {
   const blocks = String(html || '').split(/<li[\s>]/i).slice(1);
   return blocks
@@ -995,6 +917,10 @@ function extractLinkedInDetailParts(detailHtml = '') {
   };
 }
 
+// "India" only surfaces the top 20 results per search, so each run also looks at two of these on their own.
+// Rotating them (rather than searching all every time) keeps a run at 12 extra requests.
+const LINKEDIN_CITY_ROTATION = ['Hyderabad', 'Pune', 'Gurugram', 'Chennai', 'Mumbai', 'Noida'];
+
 export async function scrapeLinkedInGuest(source, options = {}) {
   const db = source?.db || options.db || null;
   const now = Date.now();
@@ -1030,6 +956,14 @@ export async function scrapeLinkedInGuest(source, options = {}) {
     'full stack developer',
   ];
   const locations = options.locations || ['Bengaluru', 'India'];
+  let extraCities = [];
+  if (!options.locations) {
+    const turn = db ? Number(db.prepare("SELECT value FROM settings WHERE key = 'linkedin_city_turn'").get()?.value || 0) : 0;
+    extraCities = [0, 1].map((i) => LINKEDIN_CITY_ROTATION[(turn * 2 + i) % LINKEDIN_CITY_ROTATION.length]);
+    db?.prepare(
+      "INSERT INTO settings (key, value) VALUES ('linkedin_city_turn', ?) ON CONFLICT(key) DO UPDATE SET value = excluded.value"
+    ).run(String((turn + 1) % (LINKEDIN_CITY_ROTATION.length / 2)));
+  }
   // Guest search returns 10 cards per page; a second page roughly doubles 24h coverage
   const pages = options.pages ?? 2;
   const fetchFn = options.fetchImpl || globalThis.fetch;
@@ -1044,6 +978,8 @@ export async function scrapeLinkedInGuest(source, options = {}) {
       for (let p = 0; p < pages; p++) searches.push({ kw, loc, start: p * 10 });
     }
   }
+  // Last, so a rate limit costs these before the core searches
+  for (const loc of extraCities) for (const kw of keywords) searches.push({ kw, loc, start: 0 });
 
   const exhausted = new Set();
   for (const { kw, loc, start } of searches) {

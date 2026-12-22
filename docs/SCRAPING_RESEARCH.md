@@ -168,3 +168,9 @@ otherwise), Flipkart and Navi (TurboHire; job list needs an anonymous bearer tok
 (403), Swiggy, PhonePe, Eternal (Zomato/Blinkit), Myntra, Nykaa, Urban Company, ShareChat, Juspay, Postman, InMobi,
 Delhivery (custom sites), Lenskart (ainterviews.com board), Dream Sports (Lever board gone).
 Cursor became Grok Build (xAI): its Ashby board 404s, cursor.com/careers lists no roles, x.ai/careers is Cloudflare-walled.
+
+### Dec 22 2026
+
+Instahyre removed its public API and put the site behind a Cloudflare challenge, so it is retired. Unstop replaces it:
+`unstop.com/api/public/opportunity/search-result?opportunity=jobs|internships&oppstatus=open&per_page=100&searchTerm=…`
+is allowed by its robots.txt (`Allow: /api/public/*`) and returns whole postings, including deadline and eligibility.

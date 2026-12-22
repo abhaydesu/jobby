@@ -467,6 +467,7 @@ html[data-theme="dark"] .btn-secondary:hover:not(:disabled) {
 }
 
 input[type="text"],
+input[type="password"],
 input[type="number"],
 select,
 textarea {
@@ -482,6 +483,7 @@ textarea {
 }
 
 input[type="text"],
+input[type="password"],
 input[type="number"],
 select {
   height: 34px;
@@ -633,68 +635,12 @@ input[type="range"] {
   border-bottom: 1px solid var(--border);
 }
 
-.deck-heading {
-  display: flex;
-  flex-direction: column;
-  gap: 2px;
-}
-
 .deck-title {
   margin: 0;
   font-size: 1.125rem;
   font-weight: 600;
   letter-spacing: -0.02em;
   color: var(--ink-1);
-}
-
-.deck-subtitle {
-  margin: 0;
-  font-size: 0.78rem;
-  color: var(--ink-2);
-}
-
-.kpi-strip {
-  display: flex;
-  align-items: center;
-  flex-wrap: wrap;
-  gap: var(--space-4);
-}
-
-.kpi-item {
-  display: flex;
-  flex-direction: column;
-  gap: 1px;
-}
-
-.kpi-label {
-  font-size: 0.65rem;
-  font-weight: 600;
-  letter-spacing: 0.06em;
-  text-transform: uppercase;
-  color: var(--ink-3);
-}
-
-.kpi-val-row {
-  display: flex;
-  align-items: baseline;
-  gap: 6px;
-}
-
-.kpi-val {
-  font-size: 0.95rem;
-  font-weight: 600;
-  color: var(--ink-1);
-}
-
-.kpi-sub {
-  font-size: 0.72rem;
-  color: var(--ink-3);
-}
-
-.kpi-sep {
-  width: 1px;
-  height: 24px;
-  background: var(--border);
 }
 
 .deck-controls {
@@ -712,14 +658,6 @@ input[type="range"] {
   align-items: center;
   flex-wrap: wrap;
   gap: var(--space-3);
-}
-
-.cluster-label {
-  font-size: 0.6875rem;
-  font-weight: 600;
-  letter-spacing: 0.05em;
-  text-transform: uppercase;
-  color: var(--ink-3);
 }
 
 .segmented-bar {
@@ -2075,9 +2013,6 @@ input[type="range"] {
   .inline-form-grid {
     grid-template-columns: 1fr;
   }
-  .kpi-sep {
-    display: none;
-  }
 }
 
 @media (max-width: 680px) {
@@ -2583,5 +2518,339 @@ body.inspector-split .referral-link-card {
   }
   .toolbar-row .compact-input {
     max-width: 100%;
+  }
+}
+
+/* ── Compact feed header, denser rows, phone layout (Dec 2026) ─────────── */
+.command-deck {
+  margin-bottom: var(--space-4);
+}
+
+.deck-top {
+  gap: var(--space-2) var(--space-4);
+  padding: var(--space-3) var(--space-5);
+}
+
+.deck-summary {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 4px var(--space-4);
+  margin: 0;
+  font-size: 0.8rem;
+  color: var(--ink-2);
+}
+
+.deck-summary strong {
+  color: var(--ink-1);
+  font-weight: 600;
+  font-variant-numeric: tabular-nums;
+}
+
+.summary-link {
+  padding: 0;
+  border: 0;
+  background: none;
+  font: inherit;
+  color: var(--accent-ink);
+  cursor: pointer;
+}
+
+.summary-link strong {
+  color: inherit;
+}
+
+.summary-link:hover {
+  text-decoration: underline;
+  text-underline-offset: 3px;
+}
+
+.summary-link.urgent {
+  color: oklch(0.50 0.14 70);
+}
+
+html[data-theme="dark"] .summary-link.urgent {
+  color: oklch(0.78 0.13 78);
+}
+
+.summary-link:focus-visible,
+.seg-btn:focus-visible,
+.spec-pill:focus-visible,
+.intent-btn:focus-visible,
+.nav-tab:focus-visible,
+.btn-link:focus-visible {
+  outline: 2px solid var(--accent);
+  outline-offset: 2px;
+}
+
+.deck-controls {
+  justify-content: flex-start;
+  gap: var(--space-3);
+  padding: var(--space-3) var(--space-5);
+}
+
+.deck-search-row {
+  display: flex;
+  gap: var(--space-2);
+  flex: 1 1 200px;
+  min-width: 0;
+}
+
+.deck-search-row .search-wrap {
+  flex: 1;
+  min-width: 0;
+}
+
+.filters-toggle {
+  display: none;
+}
+
+.deck-specs {
+  padding: var(--space-2) var(--space-5);
+}
+
+.intent-grid {
+  flex-direction: row;
+  flex-wrap: wrap;
+}
+
+.intent-btn {
+  width: auto;
+  gap: 6px;
+  padding: 5px 9px;
+  font-size: 0.75rem;
+}
+
+.job-row {
+  padding: 12px 16px;
+}
+
+.job-row.focused {
+  background: var(--surface-hover);
+}
+
+.job-head-line {
+  gap: 4px 8px;
+  margin-bottom: 2px;
+}
+
+.job-title {
+  overflow-wrap: anywhere;
+}
+
+.job-meta-line {
+  margin-bottom: 6px;
+}
+
+.job-actions {
+  gap: 6px;
+}
+
+.job-meta-line .tag-pill {
+  padding: 0 6px;
+}
+
+.match-reason-line:empty {
+  display: none;
+}
+
+.posted-age.stale {
+  color: oklch(0.50 0.14 70);
+}
+
+html[data-theme="dark"] .posted-age.stale {
+  color: oklch(0.78 0.13 78);
+}
+
+.act-dismiss {
+  width: 28px;
+  padding: 0;
+}
+
+/* Shortcuts only work on the listing tabs */
+body[data-tab="crm"] .kbd-bar,
+body[data-tab="scraper"] .kbd-bar,
+body[data-tab="profile"] .kbd-bar {
+  display: none;
+}
+
+.kanban-board.is-empty {
+  display: block;
+}
+
+.empty-state {
+  max-width: 460px;
+  margin: 72px auto;
+  text-align: center;
+}
+
+.empty-state h3 {
+  margin: 0 0 var(--space-2);
+}
+
+.empty-state p {
+  margin: 0 0 var(--space-5);
+  font-size: 0.85rem;
+  line-height: 1.55;
+  color: var(--ink-2);
+}
+
+.email-form {
+  display: grid;
+  gap: 6px;
+}
+
+.email-form label {
+  font-size: 0.74rem;
+  font-weight: 500;
+  color: var(--ink-2);
+}
+
+.email-form p {
+  margin: 2px 0 6px;
+}
+
+.email-form a {
+  color: var(--accent-ink);
+}
+
+.email-form summary {
+  cursor: pointer;
+  color: var(--ink-2);
+}
+
+.email-form details[open] {
+  display: grid;
+  gap: 6px;
+}
+
+.email-form .btn {
+  justify-self: start;
+}
+
+.form-error {
+  color: oklch(0.52 0.19 27);
+}
+
+html[data-theme="dark"] .form-error {
+  color: oklch(0.75 0.15 25);
+}
+
+/* Filters collapse behind a button wherever the rail no longer fits beside the list */
+@media (max-width: 1120px) {
+  .filters-toggle {
+    display: inline-flex;
+  }
+  .deck-search-row {
+    flex-basis: 100%;
+  }
+  body:not(.filters-open) .filter-rail {
+    display: none;
+  }
+}
+
+@media (max-width: 680px) {
+  .main-frame {
+    padding: var(--space-3) var(--space-3) var(--space-8);
+    border-inline: 0;
+  }
+  .topbar-inner {
+    flex-wrap: wrap;
+  }
+  .topbar-right {
+    margin-left: auto;
+    gap: 2px;
+  }
+  #btn-global-scrape {
+    width: 34px;
+    padding: 0;
+  }
+  #btn-global-scrape .btn-label,
+  .kbd-hint {
+    display: none;
+  }
+  .btn-icon-only {
+    width: 36px;
+    height: 36px;
+  }
+  .deck-top,
+  .deck-controls {
+    padding: var(--space-3);
+  }
+  .deck-controls {
+    gap: var(--space-2);
+  }
+  /* One swipeable line each, instead of stacks of wrapped buttons */
+  .control-cluster,
+  .deck-specs {
+    flex-wrap: nowrap;
+    max-width: 100%;
+    overflow-x: auto;
+    scrollbar-width: none;
+  }
+  .control-cluster::-webkit-scrollbar,
+  .deck-specs::-webkit-scrollbar {
+    display: none;
+  }
+  .command-deck .segmented-bar {
+    flex-wrap: nowrap;
+  }
+  .command-deck .seg-btn,
+  .deck-specs .spec-pill {
+    flex-shrink: 0;
+    white-space: nowrap;
+  }
+  .command-deck .seg-btn {
+    padding-block: 7px;
+  }
+  .spec-pill {
+    padding: 6px 11px;
+  }
+  .deck-specs {
+    padding: var(--space-2) var(--space-3);
+  }
+  .job-row {
+    grid-template-columns: 34px minmax(0, 1fr);
+    padding: 14px var(--space-3);
+  }
+  .row-leading {
+    flex-direction: column;
+    align-items: center;
+  }
+  .job-actions {
+    grid-column: 1 / -1;
+  }
+  .job-actions .btn-sm {
+    height: 36px;
+    padding: 0 14px;
+  }
+  .job-actions .act-dismiss {
+    width: 36px;
+    padding: 0;
+  }
+  .feed-count {
+    white-space: nowrap;
+  }
+  .feed-controls,
+  .feed-controls select {
+    min-width: 0;
+  }
+  .feed-controls .inline-label,
+  .job-meta-line .job-sep {
+    display: none;
+  }
+  .job-meta-line {
+    gap: 2px 10px;
+  }
+  /* 16px stops iOS zooming the page when a field is focused */
+  input[type="text"],
+  input[type="password"],
+  input[type="number"],
+  textarea {
+    font-size: 1rem;
+  }
+  .drawer-header,
+  .drawer-body {
+    padding-left: var(--space-4);
+    padding-right: var(--space-4);
   }
 }

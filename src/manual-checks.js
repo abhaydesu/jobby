@@ -5,9 +5,9 @@
 
 const CURATED = [
   // Job boards & curated discovery tools
-  { id: 'naukri', group: 'boards', name: 'Naukri', url: 'https://www.naukri.com/fresher-jobs', why: 'Private API. Tip: forward its job-alert emails to Import, or save jobs with the extension.' },
+  { id: 'naukri', group: 'boards', name: 'Naukri', url: 'https://www.naukri.com/fresher-jobs', why: 'Private API. Turn on its job alerts and Jobby can sync the emails (Scrapers tab).' },
   { id: 'wellfound', group: 'boards', name: 'Wellfound', url: 'https://wellfound.com/role/l/software-engineer/india', why: 'Bot-protected, no API. Startup roles; alert emails can be imported.' },
-  { id: 'unstop', group: 'boards', name: 'Unstop', url: 'https://unstop.com/jobs', why: 'Hiring challenges and off-campus drives for freshers; not integrated yet.' },
+  { id: 'instahyre', group: 'boards', name: 'Instahyre', url: 'https://www.instahyre.com/search-jobs/', why: 'Closed its public API in Dec 2026. Its alert emails can be synced (Scrapers tab).' },
   { id: 'rozgar', group: 'boards', name: 'Rozgar Jobs (BLR Freshers)', url: 'https://www.rozgarjobs.in/jobs/india/fresher-level/bengaluru', why: 'Daily-checked ≤20d Indian fresher roles straight from company career pages.' },
   { id: 'carrerlift', group: 'boards', name: 'Carrerlift', url: 'https://www.carrerlift.in/jobs', why: 'Curated Indian internships, research roles, and entry-level openings.' },
   { id: 'hiredmail', group: 'boards', name: 'Hiredmail (YC Emails)', url: 'https://gethiredmail.xyz/yc', why: 'Directory of verified YC hiring emails and team X handles for direct outreach.' },

@@ -1,7 +1,7 @@
 import { EventEmitter } from 'node:events';
 import crypto from 'node:crypto';
 import { getSetting, setSetting, maybePruneDatabase, getAlertableJobs } from './db.js';
-import { scrapeSingleSource, runConcurrentPool } from './scrapers/index.js';
+import { scrapeSingleSource, runConcurrentPool, ADAPTER_MAP } from './scrapers/index.js';
 import { scanJobsForAtsCandidates, verifyPendingCandidates } from './scrapers/autodiscover.js';
 
 export class ScrapeScheduler extends EventEmitter {
@@ -60,6 +60,7 @@ export class ScrapeScheduler extends EventEmitter {
     const sources = this.db.prepare('SELECT * FROM sources WHERE enabled = 1').all();
     const now = Date.now();
     return sources.filter((s) => {
+      if (!ADAPTER_MAP[s.type]) return false; // browser-extension sources are pushed to, never scraped
       if (!s.last_scraped_at) return true;
       const last = new Date(s.last_scraped_at).getTime();
       if (!Number.isFinite(last)) return true;
@@ -92,6 +93,7 @@ export class ScrapeScheduler extends EventEmitter {
       targets = this.db.prepare('SELECT * FROM sources WHERE enabled = 1').all();
     }
 
+    if (!sourceId) targets = targets.filter((s) => ADAPTER_MAP[s.type]);
     if (targets.length === 0) {
       return { runId: null, total: 0, completed: 0, newJobs: 0, updatedJobs: 0, results: [] };
     }

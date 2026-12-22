@@ -27,6 +27,7 @@ export const INTERNSHALA_SOURCE_TYPES = ['internshala', 'internshala_email'];
 // "Value is too large to be represented as a JavaScript number" on the connection's next .run().
 const FTS_OPTIONS = "content=''";
 const ROLE_CATEGORY_SQL = "COALESCE(json_extract(match_breakdown, '$.roleCategory'), 'tech')";
+const OPEN_DEADLINE_SQL = "(deadline_at IS NULL OR status != 'new' OR deadline_at >= strftime('%Y-%m-%dT%H:%M:%fZ', 'now'))";
 const SPECIALIZATION_SQL = "COALESCE(json_extract(match_breakdown, '$.specialization'), 'general_swe')";
 
 const INDIAN_CITY_PATTERNS = {
@@ -238,6 +239,9 @@ export function initDb(dbPath = process.env.JOBBY_DB_PATH || DEFAULT_DB_PATH) {
     db.exec("ALTER TABLE jobs ADD COLUMN canonical_url TEXT DEFAULT ''");
   }
   db.exec('CREATE INDEX IF NOT EXISTS idx_jobs_canonical_url ON jobs(canonical_url)');
+  if (!jobCols.includes('deadline_at')) {
+    db.exec('ALTER TABLE jobs ADD COLUMN deadline_at TEXT');
+  }
   if (!jobCols.includes('contacts')) {
     db.exec("ALTER TABLE jobs ADD COLUMN contacts TEXT NOT NULL DEFAULT '[]'");
   }
@@ -423,6 +427,9 @@ export function pruneDatabase(db, { days = 30 } = {}) {
 export function maybePruneDatabase(db, { days = 30, everyHours = 24 } = {}) {
   const last = Date.parse(getSetting(db, 'last_pruned_at', '') || '');
   if (Number.isFinite(last) && Date.now() - last < everyHours * 36e5) return null;
+  // Listings from sources no longer scraped (disabled, deleted, failing) are never touched per source
+  const expired = expireStaleJobs(db, 30);
+  if (expired > 0) console.log(`⌛ Expired ${expired} listings not seen by any scrape in 30 days`);
   const res = pruneDatabase(db, { days });
   setSetting(db, 'last_pruned_at', new Date().toISOString());
   if (res.jobsDeleted > 0) console.log(`🧹 Pruned ${res.jobsDeleted} expired, untriaged jobs older than ${days} days`);
@@ -975,6 +982,7 @@ export function hydrateJobRow(row, includeDescription = false) {
     applied_at: row.applied_at,
     also_on: Array.isArray(row.also_on) ? row.also_on : [],
     contacts: safeJsonParse(row.contacts, []),
+    deadline_at: row.deadline_at || null,
     is_direct_ats: TIER1_SOURCE_TYPES.has(row.source_type),
   };
   if (includeDescription) {
@@ -1027,6 +1035,7 @@ const TIER2_SOURCE_TYPES = new Set([
   'yc',
   'internshala',
   'instahyre',
+  'unstop',
   'cutshort',
   'email_import',
   'linkedin_email',
@@ -1037,6 +1046,7 @@ const TIER2_SOURCE_TYPES = new Set([
   'wellfound_ext',
   'naukri_ext',
   'instahyre_ext',
+  'instahyre_email',
   'cutshort_ext',
   'browser_ext',
 ]);
@@ -1051,7 +1061,9 @@ const SOURCE_LABEL_MAP = {
   naukri_ext: 'Naukri',
   naukri_email: 'Naukri',
   instahyre: 'Instahyre',
+  unstop: 'Unstop',
   instahyre_ext: 'Instahyre',
+  instahyre_email: 'Instahyre',
   internshala: 'Internshala',
   internshala_email: 'Internshala',
   cutshort_ext: 'Cutshort',
@@ -1083,16 +1095,17 @@ function formatAlsoOnLabel(sourceType, sourceName) {
 }
 
 export function expireStaleJobs(db, maxAgeDays = 14, sourceId = null) {
+  const nowIso = new Date().toISOString(); // a passed application deadline expires a job too
   const cutoffIso = new Date(Date.now() - Math.max(1, Number(maxAgeDays)) * 86400 * 1000).toISOString();
   if (sourceId) {
     const res = db
-      .prepare("UPDATE jobs SET is_active = 0 WHERE is_active = 1 AND status = 'new' AND source_id = ? AND last_seen_at < ?")
-      .run(sourceId, cutoffIso);
+      .prepare("UPDATE jobs SET is_active = 0 WHERE is_active = 1 AND status = 'new' AND source_id = ? AND (last_seen_at < ? OR deadline_at < ?)")
+      .run(sourceId, cutoffIso, nowIso);
     return Number(res?.changes ?? 0);
   }
   const res = db
-    .prepare("UPDATE jobs SET is_active = 0 WHERE is_active = 1 AND status = 'new' AND last_seen_at < ?")
-    .run(cutoffIso);
+    .prepare("UPDATE jobs SET is_active = 0 WHERE is_active = 1 AND status = 'new' AND (last_seen_at < ? OR deadline_at < ?)")
+    .run(cutoffIso, nowIso);
   return Number(res?.changes ?? 0);
 }
 
@@ -1141,6 +1154,9 @@ export function upsertJobsBatch(db, normalizedJobs, sourceId) {
   const newIds = [];
   const seenJobIds = new Set();
   const srcMeta = sourceId ? db.prepare('SELECT tier, type FROM sources WHERE id = ?').get(sourceId) : null;
+  const blockedCompanies = new Set(
+    (Array.isArray(profile?.excluded_companies) ? profile.excluded_companies : []).map((c) => String(c).trim().toLowerCase()).filter(Boolean)
+  );
 
   const findExistingByHash = db.prepare(
     'SELECT id, source_id, source_type, apply_url, last_seen_at, status, user_notes, applied_at, first_seen_at, title, location, work_mode, seniority, salary_min, salary_max, match_score, contacts, LENGTH(description_text) AS desc_len FROM jobs WHERE dedupe_hash = ? OR id = ?'
@@ -1156,7 +1172,7 @@ export function upsertJobsBatch(db, normalizedJobs, sourceId) {
       description_html, description_text, skills, green_flags, red_flags, visa_sponsorship,
       apply_url, company_url, posted_at, first_seen_at, last_seen_at, is_active,
       match_score, match_breakdown, status, user_notes, applied_at, contacts
-    ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 1, ?, ?, 'new', '', NULL, ?)
+    ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 1, ?, ?, ?, '', NULL, ?)
   `);
   const updateJob = db.prepare(`
     UPDATE jobs SET
@@ -1171,6 +1187,7 @@ export function upsertJobsBatch(db, normalizedJobs, sourceId) {
     WHERE id = ?
   `);
   const touchExistingJob = db.prepare('UPDATE jobs SET last_seen_at = ?, is_active = 1 WHERE id = ?');
+  const setDeadline = db.prepare('UPDATE jobs SET deadline_at = ? WHERE id = ?');
   const upsertJobSource = db.prepare(`
     INSERT INTO job_sources (job_id, source_id, source_type, apply_url, seen_at)
     VALUES (?, ?, ?, ?, ?)
@@ -1194,6 +1211,7 @@ export function upsertJobsBatch(db, normalizedJobs, sourceId) {
       const contactsJson = JSON.stringify(Array.isArray(j.contacts) ? j.contacts : []);
 
       if (!existing) {
+        const isBlocked = blockedCompanies.has(String(j.company || '').trim().toLowerCase());
         insertJob.run(
           j.id,
           j.dedupe_hash,
@@ -1230,11 +1248,12 @@ export function upsertJobsBatch(db, normalizedJobs, sourceId) {
           now,
           scored.score,
           JSON.stringify(scored.breakdown),
+          isBlocked ? 'dismissed' : 'new',
           contactsJson
         );
         upsertJobSource.run(j.id, j.source_id, j.source_type, j.apply_url || '', now);
         fts.add(j.id);
-        newIds.push(j.id);
+        if (!isBlocked) newIds.push(j.id);
         newCount++;
       } else {
         if (existing.source_id && existing.source_id !== j.source_id) {
@@ -1310,9 +1329,14 @@ export function upsertJobsBatch(db, normalizedJobs, sourceId) {
         }
         updatedCount++;
       }
+      if (j.deadline_at) setDeadline.run(j.deadline_at, existing ? existing.id : j.id);
     }
 
     if (sourceId) {
+      // Per source, so one source's scrape never expires another's listings. Runs on an empty result too:
+      // a board that now lists nothing still means its old postings went unseen. Sources that stop being
+      // scraped entirely are covered by the daily sweep in maybePruneDatabase.
+      expireStaleJobs(db, 14, sourceId);
       if (srcMeta?.tier === 1 && FULL_SNAPSHOT_ATS.has(srcMeta.type) && normalizedJobs.length >= 3) {
         const activeRows = db
           .prepare("SELECT id FROM jobs WHERE source_id = ? AND is_active = 1 AND status = 'new'")
@@ -1328,9 +1352,6 @@ export function upsertJobsBatch(db, normalizedJobs, sourceId) {
       db.prepare('UPDATE sources SET total_active_jobs = ? WHERE id = ?').run(cnt?.c ?? 0, sourceId);
     }
 
-    if (sourceId && normalizedJobs.length > 0) {
-      expireStaleJobs(db, 14, sourceId);
-    }
     db.exec('COMMIT');
   } catch (err) {
     db.exec('ROLLBACK');
@@ -1616,12 +1637,20 @@ export function queryJobs(db, params = {}) {
     where.push('j.is_salary_estimated = 0 AND (j.salary_min IS NOT NULL OR j.salary_max IS NOT NULL)');
   }
 
+  // Applications closed: hide at once rather than at the next scrape. Anything saved or applied to stays visible.
+  where.push(OPEN_DEADLINE_SQL.replace(/\b(status|deadline_at)\b/g, 'j.$1'));
+
   const whereSql = where.length ? `WHERE ${where.join(' AND ')}` : '';
 
   const priorityOrderCase = aliasJobsSql(PRIORITY_ORDER_SQL);
 
+  // Old postings are often already filled: they stay visible but rank below comparable recent ones
+  const ageDaysSql = "(julianday('now') - julianday(COALESCE(j.posted_at, j.first_seen_at)))";
+  const agePenalty = `CASE WHEN ${ageDaysSql} > 60 THEN 25 WHEN ${ageDaysSql} > 30 THEN 15 WHEN ${ageDaysSql} > 20 THEN 8 ELSE 0 END`;
+
   const orderMap = {
-    match: `${priorityOrderCase} ASC, j.match_score DESC, COALESCE(j.posted_at, j.first_seen_at) DESC`,
+    deadline: 'j.deadline_at IS NULL, j.deadline_at ASC, j.match_score DESC',
+    match: `${priorityOrderCase} ASC, (j.match_score - ${agePenalty}) DESC, COALESCE(j.posted_at, j.first_seen_at) DESC`,
     score: 'j.match_score DESC, COALESCE(j.posted_at, j.first_seen_at) DESC',
     newest: `${priorityOrderCase} ASC, COALESCE(j.posted_at, j.first_seen_at) DESC, j.match_score DESC`,
     first_seen: 'j.first_seen_at DESC, j.match_score DESC',
@@ -1656,7 +1685,7 @@ export function queryJobs(db, params = {}) {
              j.salary_period, j.salary_raw, j.is_salary_estimated, substr(j.description_text, 1, 240) AS description_text, j.skills,
              j.green_flags, j.red_flags, j.visa_sponsorship, j.apply_url, j.canonical_url, j.company_url,
              j.posted_at, j.first_seen_at, j.last_seen_at, j.is_active, j.match_score,
-             j.match_breakdown, j.status, j.user_notes, j.applied_at, j.contacts
+             j.match_breakdown, j.status, j.user_notes, j.applied_at, j.contacts, j.deadline_at
       FROM jobs j
       WHERE j.id IN (${ph})
     `;
@@ -1694,13 +1723,14 @@ export function queryJobs(db, params = {}) {
         SUM(CASE WHEN seniority IN ('intern', 'junior') ${mainGuard} AND match_score >= 80 AND status != 'dismissed' THEN 1 ELSE 0 END) AS highMatchCount,
         SUM(CASE WHEN seniority IN ('intern', 'junior') ${mainGuard} AND first_seen_at >= ? AND status != 'dismissed' THEN 1 ELSE 0 END) AS new24h,
         SUM(CASE WHEN seniority IN ('intern', 'junior') ${techGuard} AND source_type IN (${tier1SqlList}) AND status != 'dismissed' THEN 1 ELSE 0 END) AS directAtsCount,
+        SUM(CASE WHEN seniority IN ('intern', 'junior') ${mainGuard} AND status = 'new' AND deadline_at >= ? AND deadline_at < ? THEN 1 ELSE 0 END) AS closingSoonCount,
         SUM(CASE WHEN seniority IN ('intern', 'junior') ${techGuard} AND source_type IN (${internshalaSqlList}) AND status != 'dismissed' THEN 1 ELSE 0 END) AS internshalaCount,
         SUM(CASE WHEN source_type IN (${startupSqlList}) AND seniority IN ('intern', 'junior', 'unknown') AND (experience_min IS NULL OR experience_min < 3) AND ${ROLE_CATEGORY_SQL} NOT IN ('non_tech', 'other') AND status = 'new' THEN 1 ELSE 0 END) AS startupsCount,
         SUM(CASE WHEN status IN ('saved', 'applied', 'screen', 'interview', 'offer') THEN 1 ELSE 0 END) AS trackedCount
       FROM jobs
-      WHERE is_active = 1
+      WHERE is_active = 1 AND ${OPEN_DEADLINE_SQL}
     `)
-    .get(dayAgo);
+    .get(dayAgo, new Date().toISOString(), new Date(Date.now() + 3 * 864e5).toISOString());
 
   const sourceStats = db
     .prepare('SELECT COUNT(*) AS totalSources, SUM(CASE WHEN enabled = 1 THEN 1 ELSE 0 END) AS enabledSources FROM sources')
@@ -1710,7 +1740,7 @@ export function queryJobs(db, params = {}) {
   const sourceTypes = db
     .prepare(`
       SELECT source_type AS type, COUNT(*) AS count
-      FROM jobs WHERE is_active = 1 AND status != 'dismissed' ${facetSeniorityClause} ${techGuard}
+      FROM jobs WHERE is_active = 1 AND ${OPEN_DEADLINE_SQL} AND status != 'dismissed' ${facetSeniorityClause} ${techGuard}
       GROUP BY source_type ORDER BY count DESC
     `)
     .all();
@@ -1718,7 +1748,7 @@ export function queryJobs(db, params = {}) {
   const specializations = db
     .prepare(`
       SELECT ${SPECIALIZATION_SQL} AS spec, COUNT(*) AS count
-      FROM jobs WHERE is_active = 1 AND status != 'dismissed' ${facetSeniorityClause} ${mainGuard}
+      FROM jobs WHERE is_active = 1 AND ${OPEN_DEADLINE_SQL} AND status != 'dismissed' ${facetSeniorityClause} ${mainGuard}
       GROUP BY spec ORDER BY count DESC
     `)
     .all()
@@ -1737,6 +1767,7 @@ export function queryJobs(db, params = {}) {
       highMatchCount: Number(stats?.highMatchCount ?? 0),
       new24h: Number(stats?.new24h ?? 0),
       directAtsCount: Number(stats?.directAtsCount ?? 0),
+      closingSoonCount: Number(stats?.closingSoonCount ?? 0),
       internshalaCount: Number(stats?.internshalaCount ?? 0),
       startupsCount: Number(stats?.startupsCount ?? 0),
       trackedCount: Number(stats?.trackedCount ?? 0),
@@ -1759,7 +1790,7 @@ export function blockCompanyInProfile(db, companyName) {
     updateProfile(db, { excluded_companies: [...existing, clean] });
   }
   const res = db
-    .prepare("UPDATE jobs SET status = 'dismissed' WHERE is_active = 1 AND status = 'new' AND LOWER(company) = LOWER(?)")
+    .prepare("UPDATE jobs SET status = 'dismissed' WHERE is_active = 1 AND status = 'new' AND LOWER(TRIM(company)) = LOWER(?)")
     .run(clean);
   return { company: clean, dismissedCount: Number(res?.changes ?? 0), profile: getProfile(db) };
 }

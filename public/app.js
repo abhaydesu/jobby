@@ -217,6 +217,17 @@ function getJobAgeDays(job) {
   return Math.max(0, Math.floor((Date.now() - ts) / 864e5));
 }
 
+/** Application deadline, shown only when it's close enough to act on. */
+function deadlinePill(job) {
+  const ms = Date.parse(job.deadline_at || '') - Date.now();
+  if (!Number.isFinite(ms) || ms > 14 * 864e5) return '';
+  if (ms <= 0) return '<span class="tag-pill stale-pill">Closed</span>';
+  const days = Math.floor(ms / 864e5);
+  const label = days === 0 ? 'Closes today' : days === 1 ? 'Closes tomorrow' : `Closes in ${days}d`;
+  const when = new Date(job.deadline_at).toLocaleString('en-IN', { day: 'numeric', month: 'short', hour: 'numeric', minute: '2-digit' });
+  return `<span class="tag-pill ${days <= 2 ? 'stale-pill' : ''}" title="Apply by ${esc(when)}">${label}</span>`;
+}
+
 function fitTierMeta(score) {
   const s = Number(score || 0);
   if (s >= 80) return { key: 'strong', label: 'Strong Fit', cls: 'fit-strong' };
@@ -294,6 +305,7 @@ function renderRolePill(seniority) {
 
 function switchTab(tabName) {
   state.tab = tabName;
+  document.body.dataset.tab = tabName;
   $$('.nav-tab').forEach((btn) => btn.classList.toggle('active', btn.dataset.tab === tabName));
   $$('.tab-panel').forEach((p) => p.classList.toggle('active', p.id === `panel-${tabName}`));
 
@@ -577,7 +589,7 @@ function renderActiveFilterChips() {
   if (f.locationPriority) chips.push({ key: 'locationPriority', label: `Location: ${f.locationPriority}` });
   if (f.city) chips.push({ key: 'city', label: `City: ${CITY_LABELS[f.city] || f.city}` });
   if (f.workMode) chips.push({ key: 'workMode', label: `Mode: ${f.workMode}` });
-  if (f.directOnly) chips.push({ key: 'directOnly', label: 'Direct Careers (ATS)' });
+  if (f.directOnly) chips.push({ key: 'directOnly', label: 'Company site' });
   if (f.hasContacts) chips.push({ key: 'hasContacts', label: 'Direct Contact' });
   if (f.minScore > 0) chips.push({ key: 'minScore', label: `Fit ≥ ${f.minScore}%` });
   if (f.hasSalaryOnly) chips.push({ key: 'hasSalaryOnly', label: 'Disclosed Pay' });
@@ -604,6 +616,10 @@ function renderActiveFilterChips() {
   for (const sk of f.skills) {
     chips.push({ key: `skill:${sk}`, label: sk });
   }
+
+  const countEl = $('#filters-active-count');
+  countEl.textContent = String(chips.length);
+  countEl.classList.toggle('hidden', chips.length === 0);
 
   if (chips.length === 0) {
     bar.classList.add('hidden');
@@ -709,6 +725,8 @@ const SOURCE_DISPLAY_NAMES = {
   naukri_ext: 'Naukri Extension',
   naukri_email: 'Naukri Email',
   instahyre_ext: 'Instahyre Extension',
+  instahyre_email: 'Instahyre',
+  unstop: 'Unstop',
   cutshort_ext: 'Cutshort Extension',
   internshala_email: 'Internshala Email',
   greenhouse: 'Greenhouse',
@@ -777,13 +795,12 @@ function renderSpecializationBar() {
 function renderStatsAndFacets() {
   const s = state.stats;
   $('#kpi-total').textContent = (s.totalActive || 0).toLocaleString();
-  $('#kpi-role-split').textContent = `${(s.internCount || 0).toLocaleString()} intern · ${(s.fresherCount || 0).toLocaleString()} grad`;
   $('#kpi-blr').textContent = (s.bangaloreCount || 0).toLocaleString();
   $('#kpi-remote').textContent = (s.remoteCount || 0).toLocaleString();
   $('#kpi-high').textContent = (s.highMatchCount || 0).toLocaleString();
   $('#kpi-new').textContent = (s.new24h || 0).toLocaleString();
-  $('#kpi-sources').textContent = `${s.enabledSources || 0}/${s.totalSources || 0}`;
-  $('#kpi-tracked').textContent = (s.trackedCount || 0).toLocaleString();
+  $('#kpi-closing').textContent = (s.closingSoonCount || 0).toLocaleString();
+  $('#sum-closing').classList.toggle('hidden', !s.closingSoonCount);
 
   $('#badge-feed').textContent = (s.totalActive || 0).toLocaleString();
   if ($('#badge-fresh')) $('#badge-fresh').textContent = (s.new24h || 0).toLocaleString();
@@ -936,15 +953,7 @@ function syncLocationPriorityUI(val) {
 
 function buildMatchReasonLine(job) {
   const bd = job.match_breakdown || {};
-  const matched = [...(bd.matchedPrimary || []), ...(bd.matchedSecondary || [])];
-  const missing = bd.missingJobSkills || [];
-  const parts = [];
-  if (matched.length > 0) {
-    parts.push(`<strong>Matches:</strong> ${esc(matched.slice(0, 4).join(', '))}`);
-  }
-  if (missing.length > 0) {
-    parts.push(`<span>Gap: ${esc(missing.slice(0, 2).join(', '))}</span>`);
-  }
+  const parts = []; // matched and missing skills already show as filled / outlined chips
   if (bd.eligibility?.note) {
     parts.push(`<span>${esc(bd.eligibility.note)}</span>`);
   } else if (bd.eligibility?.batches?.length || bd.eligibility?.minCgpa) {
@@ -954,13 +963,9 @@ function buildMatchReasonLine(job) {
     if (eligTokens.length) parts.push(`<span>${esc(eligTokens.join(' · '))}</span>`);
   }
   if (job.green_flags && job.green_flags.length > 0) {
-    const priorityFlag =
-      job.green_flags.find((fl) => /Class of 2026|Intern-to-FTE|Transparent Salary|Verified Early-Career|Fresh/.test(fl)) ||
-      job.green_flags[0];
-    parts.push(`<span>${esc(priorityFlag)}</span>`);
-  }
-  if (parts.length === 0) {
-    return esc(job.snippet || '');
+    // Direct ATS, salary and freshness have their own spot in the row
+    const priorityFlag = job.green_flags.find((fl) => !/Direct ATS|Transparent Salary|Fresh/.test(fl));
+    if (priorityFlag) parts.push(`<span>${esc(priorityFlag)}</span>`);
   }
   return parts.join(' <span class="job-sep">·</span> ');
 }
@@ -1146,12 +1151,8 @@ function renderJobRowHtml(job, idx, { isFocused = false, ageField = 'posted_at' 
     ? `<span class="tag-pill ${hasEmail ? 'accent-pill' : ''}" title="${esc(people.map((c) => `${c.name} — ${c.role}`).join('\n'))}">${hasEmail ? 'Email' : `${people.length} contact${people.length > 1 ? 's' : ''}`}</span>`
     : '';
   const directAtsHtml = job.is_direct_ats
-    ? '<span class="tag-pill direct-ats" title="Official company career page (Direct ATS)">Direct ATS</span>'
+    ? '<span class="tag-pill direct-ats" title="Posted on the company careers page">Company site</span>'
     : '';
-  const staleHtml =
-    ageDays > 20
-      ? `<span class="tag-pill stale-pill" title="Posted ${ageDays} days ago — verify this opening is still accepting applications">20d+ · Verify</span>`
-      : '';
   const isPriorityLoc = locTier === 'bangalore' || locTier === 'remote';
   const alsoOnHtml =
     Array.isArray(job.also_on) && job.also_on.length
@@ -1171,8 +1172,7 @@ function renderJobRowHtml(job, idx, { isFocused = false, ageField = 'posted_at' 
         <div class="job-head-line">
           <h3 class="job-title">${esc(job.title)}</h3>
           ${stipendPill}
-          ${directAtsHtml}
-          ${staleHtml}
+          ${deadlinePill(job)}
         </div>
 
         <div class="job-meta-line">
@@ -1184,6 +1184,7 @@ function renderJobRowHtml(job, idx, { isFocused = false, ageField = 'posted_at' 
           ${roleLabel ? `<span class="job-sep">·</span><span>${esc(roleLabel)}</span>` : ''}
           <span class="job-sep">·</span>
           <span>${esc(fmtSourceLabel(job.source_type))}</span>
+          ${directAtsHtml}
           ${alsoOnHtml}
           ${contactHtml}
         </div>
@@ -1195,13 +1196,13 @@ function renderJobRowHtml(job, idx, { isFocused = false, ageField = 'posted_at' 
       </div>
 
       <div class="job-actions">
-        <span class="posted-age mono">
+        <span class="posted-age mono ${ageDays > 20 ? 'stale' : ''}" title="${ageDays > 20 ? `Posted ${ageDays} days ago — check it's still open` : 'Posted'}">
           ${isFreshRow || ageDays <= 1 ? '<span class="dot accent"></span>' : ''}${esc(ageVal)}
         </span>
         <div class="action-pair">
           <button class="btn btn-secondary btn-sm act-save" data-id="${esc(job.id)}">${esc(saveLabel)}</button>
           <a class="btn btn-ink btn-sm act-apply" href="${esc(job.apply_url)}" target="_blank" rel="noopener noreferrer">Apply ↗</a>
-          <button class="btn btn-ghost btn-sm act-dismiss" data-id="${esc(job.id)}" title="Dismiss">Dismiss</button>
+          <button class="btn btn-ghost btn-sm act-dismiss" data-id="${esc(job.id)}" title="Dismiss" aria-label="Dismiss ${esc(job.title)}">✕</button>
         </div>
       </div>
     </article>`;
@@ -1748,12 +1749,13 @@ async function openJobDrawer(jobId, { tab = 'overview', draft = 'coldEmail' } = 
   const spec = job.match_breakdown?.specialization;
   $('#d-meta-row').innerHTML = `
     <span class="tag-pill ${fit.cls}">${esc(fit.label)} · ${job.match_score}%</span>
-    ${job.is_direct_ats ? '<span class="tag-pill direct-ats">Direct ATS</span>' : ''}
+    ${job.is_direct_ats ? '<span class="tag-pill direct-ats">Company site</span>' : ''}
     ${renderPriorityPill(locTier)}
     ${renderRolePill(job.seniority)}
     ${spec && SPEC_LABELS[spec] ? `<span class="tag-pill">${esc(SPEC_LABELS[spec])}</span>` : ''}
     <span class="tag-pill">${esc(job.location || 'Unspecified')}</span>
     ${stipendPill}
+    ${deadlinePill(job)}
     ${ageDays > 20 ? `<span class="tag-pill stale-pill">${ageDays}d old · Verify open</span>` : `<span class="tag-pill mono">${timeAgo(job.posted_at || job.first_seen_at)}</span>`}
   `;
 
@@ -1841,6 +1843,18 @@ async function loadCrmBoard() {
   const data = await api('/api/jobs?seniority=all&roleCategory=all&locationPriority=all&status=saved,applied,screen,interview,offer,rejected&limit=200&hideDismissed=false');
   const jobs = data.jobs || [];
   const board = $('#kanban-board');
+
+  board.classList.toggle('is-empty', jobs.length === 0);
+  if (jobs.length === 0) {
+    board.innerHTML = `
+      <div class="empty-state">
+        <h3>No applications yet</h3>
+        <p>Save a role from the Feed, or open one and press Mark Applied. It then moves through Saved, Applied, Screen, Interview and Offer here, and you get a follow-up reminder 5 days after applying.</p>
+        <button class="btn btn-primary" type="button" id="crm-empty-feed">Find roles to save</button>
+      </div>`;
+    $('#crm-empty-feed').addEventListener('click', () => switchTab('feed'));
+    return;
+  }
 
   board.innerHTML = CRM_STAGES.map((stage) => {
     const colJobs = jobs.filter((j) => j.status === stage.key);
@@ -1936,9 +1950,79 @@ async function loadScraperConsole() {
       Unhealthy: <strong class="mono">${unhealthyCount}</strong>
     </p>`;
 
+  loadEmailSync();
   renderSourcesTable();
   renderCandidatesTable();
   renderLogsTable(statusData.recentLogs || []);
+}
+
+async function loadEmailSync() {
+  const box = $('#email-sync-box');
+  if (!box || box.contains(document.activeElement)) return; // don't wipe a half-typed form on refresh
+  try {
+    renderEmailSync(await api('/api/email-sync'));
+  } catch (err) {
+    box.textContent = `Couldn't load email settings: ${err.message}`;
+  }
+}
+
+function renderEmailSync(st) {
+  const box = $('#email-sync-box');
+  if (st.configured) {
+    const last = st.lastRunAt ? `Last checked ${timeAgo(st.lastRunAt)} ago, ${st.lastFound} role${st.lastFound === 1 ? '' : 's'} found.` : 'Not checked yet.';
+    box.innerHTML = `
+      <p class="small">Connected to <strong>${esc(st.user)}</strong>. <span class="muted">${esc(last)}</span></p>
+      ${st.lastError ? `<p class="small form-error">Last check failed: ${esc(st.lastError)}</p>` : ''}
+      <div class="btn-row">
+        <button class="btn btn-secondary" type="button" id="email-sync-now">Check now</button>
+        <button class="btn btn-ghost" type="button" id="email-sync-off">Disconnect</button>
+      </div>`;
+    $('#email-sync-now').addEventListener('click', () => triggerScrape('source', 'email-import'));
+    $('#email-sync-off').addEventListener('click', async () => {
+      renderEmailSync(await api('/api/email-sync', { method: 'DELETE' }));
+      toast('Email disconnected and password removed');
+    });
+    return;
+  }
+  box.innerHTML = `
+    <form id="email-sync-form" class="email-form">
+      <label for="es-user">Email address</label>
+      <input type="text" id="es-user" autocomplete="off" inputmode="email" placeholder="you@gmail.com" required />
+      <label for="es-pass">App password</label>
+      <input type="password" id="es-pass" autocomplete="off" placeholder="16 letters, not your normal password" required />
+      <p class="muted small">Gmail: turn on 2-step verification, then <a href="https://myaccount.google.com/apppasswords" target="_blank" rel="noopener noreferrer">create an app password</a>. It's stored only in Jobby's database on this computer.</p>
+      <details>
+        <summary class="small">Not Gmail, or using a label?</summary>
+        <label for="es-host">Mail server (IMAP)</label>
+        <input type="text" id="es-host" value="${esc(st.host)}" />
+        <label for="es-folder">Folder or label</label>
+        <input type="text" id="es-folder" value="${esc(st.folder)}" />
+      </details>
+      <p class="small form-error hidden" id="es-error" role="alert"></p>
+      <button class="btn btn-secondary" type="submit">Connect</button>
+    </form>`;
+  $('#email-sync-form').addEventListener('submit', async (e) => {
+    e.preventDefault();
+    const btn = e.target.querySelector('button[type="submit"]');
+    const errEl = $('#es-error');
+    errEl.classList.add('hidden');
+    btn.disabled = true;
+    btn.textContent = 'Checking sign-in…';
+    try {
+      const next = await api('/api/email-sync', {
+        method: 'PUT',
+        body: JSON.stringify({ user: $('#es-user').value, password: $('#es-pass').value, host: $('#es-host').value, folder: $('#es-folder').value }),
+      });
+      renderEmailSync(next);
+      toast('Email connected. Checking for job alerts…');
+      triggerScrape('source', 'email-import');
+    } catch (err) {
+      errEl.textContent = `Couldn't connect: ${err.message}`;
+      errEl.classList.remove('hidden');
+      btn.disabled = false;
+      btn.textContent = 'Connect';
+    }
+  });
 }
 
 function renderCandidatesTable() {
@@ -2354,6 +2438,17 @@ function bindEvents() {
     if ($('#f-max-age')) $('#f-max-age').value = String(state.filters.maxAgeDays);
     state.filters.offset = 0;
     loadJobs();
+  });
+
+  $('#sum-high').addEventListener('click', () => $('#qf-high-fit').click());
+  $('#sum-new').addEventListener('click', () => switchTab('fresh'));
+  $('#sum-closing').addEventListener('click', () => {
+    $('#f-sort').value = 'deadline';
+    $('#f-sort').dispatchEvent(new Event('change'));
+  });
+  $('#btn-filters-toggle').addEventListener('click', (e) => {
+    const open = document.body.classList.toggle('filters-open');
+    e.currentTarget.setAttribute('aria-expanded', String(open));
   });
 
   $('#qf-high-fit').addEventListener('click', () => {
@@ -3013,21 +3108,22 @@ async function markManual(id, payload) {
   }
 }
 
-function setManualOpen(open) {
+function setManualOpen(open, { remember = true } = {}) {
   document.body.classList.toggle('manual-collapsed', !open);
   $('#btn-manual-toggle').setAttribute('aria-expanded', String(open));
+  if (!remember) return;
   try {
-    localStorage.setItem('jobby_manual_open', open ? '1' : '0');
+    localStorage.setItem('jobby_manual_panel', open ? '1' : '0');
   } catch {}
 }
 
 function bindManualChecks() {
   let stored = null;
   try {
-    stored = localStorage.getItem('jobby_manual_open');
+    stored = localStorage.getItem('jobby_manual_panel');
   } catch {}
-  // Open by default where it fits as a column; on narrow screens it floats, so start closed
-  setManualOpen(stored === null ? window.innerWidth >= 1280 : stored === '1');
+  // Closed until asked for (the top-bar badge shows what's due), so listings get the width
+  setManualOpen(stored === '1' && window.innerWidth >= 1280, { remember: false });
 
   $('#btn-manual-toggle').addEventListener('click', () => {
     const opening = document.body.classList.contains('manual-collapsed');

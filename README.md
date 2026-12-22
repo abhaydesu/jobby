@@ -8,11 +8,11 @@ It continuously pulls jobs, throws away what you can't apply to, ranks the rest,
 
 Ranked by how many India-reachable fresher roles each actually produces (measured on real data, Nov 2026):
 
-1. **Indian boards** — Internshala (internship + fresher job category pages, with stipend/CTC), Instahyre (entry-level + internship API filtered to SWE functions), LinkedIn guest search (fresher/SDE-1 keywords, India, last 24h, rate-capped), Cutshort (sitemap + JSON-LD job pages). These produce the large majority of relevant roles.
+1. **Indian boards** — Internshala (internship + fresher job category pages, with stipend/CTC), Unstop (public search API: campus and fresher roles with application deadlines), LinkedIn guest search (fresher/SDE-1 keywords, Bengaluru, India and two rotating cities, last 24h, rate-capped), Cutshort (sitemap + JSON-LD job pages). These produce the large majority of relevant roles.
 2. **Direct ATS APIs** — Greenhouse, Ashby, Lever, SmartRecruiters, Workday, Oracle HCM, Rippling, etc. for ~240 companies, including India-heavy boards (Razorpay, Groww, Meesho, Paytm, CRED, Hevo, Tekion, Sigmoid, MindTickle, FamPay…). Fresh and authoritative, but most global companies hire few freshers in India.
 3. **Startup feeds** — ycombinator.com/jobs (incl. company pages with founders' LinkedIn) and the full monthly HN "Who is hiring" thread (with hiring emails). These power the **Startups** tab.
 4. **Remote boards** — RemoteOK, Himalayas, Jobicy, WWR, Remotive, Simplify lists. Only the remote-worldwide/APAC/India rows survive the filter.
-5. **Manual inputs** — paste a career-page URL (ATS fingerprint / JSON-LD), import job-alert emails (`.eml`/mbox — the practical way to get Naukri/LinkedIn alerts in), or save from any page with the browser extension.
+5. **Manual inputs** — paste a career-page URL (ATS fingerprint / JSON-LD), connect your inbox so job-alert emails import themselves (Scrapers tab, read-only IMAP with an app password — the practical way to get Naukri/Wellfound/Instahyre roles in) or import `.eml`/mbox files by hand, or save from any page with the browser extension.
 
 Auto-discovery mines ATS links out of India-reachable postings and only promotes a board if it lists at least one role you could apply to.
 

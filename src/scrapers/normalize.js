@@ -270,6 +270,7 @@ export function normalizeJobPayload({
   companyUrl = '',
   postedAt = null,
   contacts = [],
+  deadlineAt = null,
 }) {
   const cleanTitle = stripHtmlToText(title || '').replace(/\s+/g, ' ').trim();
   const cleanCompany = stripHtmlToText(company || '').replace(/\s+/g, ' ').trim() || 'Unknown Company';
@@ -349,6 +350,7 @@ export function normalizeJobPayload({
     company_url: companyUrl || '',
     posted_at: isoPosted,
     contacts: normalizeContacts(contacts),
+    deadline_at: deadlineAt ? safeIsoDate(deadlineAt) : null,
   };
 }
 

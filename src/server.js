@@ -32,6 +32,7 @@ import { discoverCareerPage } from './scrapers/fingerprinter.js';
 import { resolveOffsiteAtsUrls, scanJobsForAtsCandidates } from './scrapers/autodiscover.js';
 import { parseJobAlertEmail } from './importer.js';
 import { ScrapeScheduler } from './scheduler.js';
+import { getEmailSyncStatus, saveEmailSyncConfig, clearEmailSyncConfig } from './mail-sync.js';
 import { listManualChecks, markManualCheck } from './manual-checks.js';
 
 const __dirname = path.dirname(fileURLToPath(import.meta.url));
@@ -487,6 +488,21 @@ export function createApp({ dbPath } = {}) {
           targetUrl: discovery.targetUrl,
           message: 'Could not detect ATS endpoint or Schema.org JobPosting JSON-LD on that page.',
         });
+      }
+
+      // Job-alert mailbox (IMAP). The password is stored locally and never sent back to the browser.
+      if (pathname === '/api/email-sync') {
+        if (!isLocalhostReq(req)) return sendJson(res, 403, { error: 'Forbidden' });
+        if (method === 'GET') return sendJson(res, 200, getEmailSyncStatus(db));
+        if (method === 'DELETE') return sendJson(res, 200, clearEmailSyncConfig(db));
+        if (method === 'PUT') {
+          const body = await readJsonBody(req);
+          try {
+            return sendJson(res, 200, await saveEmailSyncConfig(db, body));
+          } catch (err) {
+            return sendJson(res, 400, { error: err.message });
+          }
+        }
       }
 
       if (method === 'POST' && pathname === '/api/import/eml') {

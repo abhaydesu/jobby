@@ -29,12 +29,13 @@ import {
   scrapeAtlassian,
   scrapeAppleCareers,
   scrapeInternshala,
-  scrapeInstahyre,
   scrapeLinkedInGuest,
 } from './aggregators.js';
 import { scrapeCustomUrl } from './fingerprinter.js';
 import { scrapeYCJobs } from './startups.js';
 import { scrapeCutshort } from './india.js';
+import { scrapeUnstop } from './unstop.js';
+import { scrapeEmailAlerts } from '../mail-sync.js';
 import { scrapeKeka, scrapeZohoRecruit, scrapeFreshteam } from './indian-ats.js';
 import { resolveOffsiteAtsUrls, scanJobsForAtsCandidates } from './autodiscover.js';
 import { upsertJobsBatch, recordSourceHealth, deleteJobsFtsWhere } from '../db.js';
@@ -225,7 +226,7 @@ export const DEFAULT_SOURCES = [
   { id: 'bigtech-atlassian', name: 'Atlassian (India & Remote)', type: 'atlassian', tier: 1, config: { companyName: 'Atlassian', timeoutMs: 35000, weight: 3, pollIntervalMinutes: 45 } },
   { id: 'india-internshala', name: 'Internshala (CS Bengaluru & Remote)', type: 'internshala', tier: 2, config: { category: 'India Internships', timeoutMs: 25000, weight: 2, pollIntervalMinutes: 30 } },
   { id: 'india-cutshort', name: 'Cutshort (India Startups)', type: 'cutshort', tier: 2, config: { category: 'India Tech', timeoutMs: 60000, weight: 2, pollIntervalMinutes: 120, maxPages: 40 } },
-  { id: 'india-instahyre', name: 'Instahyre (India Startups)', type: 'instahyre', tier: 2, config: { category: 'India Tech', timeoutMs: 25000, weight: 2, pollIntervalMinutes: 30 } },
+  { id: 'india-unstop', name: 'Unstop (Campus & Fresher)', type: 'unstop', tier: 2, config: { category: 'India Freshers', timeoutMs: 60000, weight: 2, pollIntervalMinutes: 180, maxPages: 2 } },
   { id: 'agg-linkedin-guest', name: 'LinkedIn Guest (Fresher BLR/India/Remote)', type: 'linkedin_guest', tier: 3, config: { category: 'Global & India', timeoutMs: 90000, weight: 3, pollIntervalMinutes: 360 } },
 ];
 
@@ -255,6 +256,8 @@ export function seedDefaultSources(db) {
     'agg-arbeitnow', 'personio-main', 'teamtailor-main', 'bigtech-apple',
     // Dec 2026: Cursor became Grok Build (xAI); its Ashby board is gone and x.ai/careers is Cloudflare-walled
     'ashby-cursor',
+    // Dec 2026: public API removed and the whole site put behind a Cloudflare challenge (now in the manual list)
+    'india-instahyre',
   ];
   const placeholders = deadIds.map(() => '?').join(',');
   // One transaction: hundreds of separate autocommits are slow, especially on Windows
@@ -320,7 +323,8 @@ export const ADAPTER_MAP = {
   atlassian: scrapeAtlassian,
   apple: scrapeAppleCareers,
   internshala: scrapeInternshala,
-  instahyre: scrapeInstahyre,
+  unstop: scrapeUnstop,
+  email_import: scrapeEmailAlerts,
   cutshort: scrapeCutshort,
   linkedin_guest: scrapeLinkedInGuest,
   custom: scrapeCustomUrl,
