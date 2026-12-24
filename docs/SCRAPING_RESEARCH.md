@@ -163,9 +163,8 @@ Added via existing adapters: BrowserStack (Workday), Sprinklr (Workday), Uber (O
 (SmartRecruiters), Zoho Corp (Zoho Recruit on careers.zohocorp.com). More Keka tenants: Signzy, Furlenco, Eka.care,
 Loop, Kuku FM, WorkIndia. Already covered: CRED, Meesho, Paytm (Lever), Groww, Razorpay (Greenhouse).
 
-Not readable (listed in the app's "Check manually" rail): Microsoft (Eightfold; API needs a session token, 429s
-otherwise), Flipkart and Navi (TurboHire; job list needs an anonymous bearer token), Zepto (bot challenge), Info Edge
-(403), Swiggy, PhonePe, Eternal (Zomato/Blinkit), Myntra, Nykaa, Urban Company, ShareChat, Juspay, Postman, InMobi,
+Not readable (listed under Sources > Check by hand): Flipkart and Navi (TurboHire; job list needs an anonymous bearer token), Zepto (bot challenge), Info Edge
+(403), PhonePe, Eternal (Zomato/Blinkit), Myntra, Nykaa, Urban Company, ShareChat, Juspay, Postman,
 Delhivery (custom sites), Lenskart (ainterviews.com board), Dream Sports (Lever board gone).
 Cursor became Grok Build (xAI): its Ashby board 404s, cursor.com/careers lists no roles, x.ai/careers is Cloudflare-walled.
 
@@ -174,3 +173,34 @@ Cursor became Grok Build (xAI): its Ashby board 404s, cursor.com/careers lists n
 Instahyre removed its public API and put the site behind a Cloudflare challenge, so it is retired. Unstop replaces it:
 `unstop.com/api/public/opportunity/search-result?opportunity=jobs|internships&oppstatus=open&per_page=100&searchTerm=…`
 is allowed by its robots.txt (`Allow: /api/public/*`) and returns whole postings, including deadline and eligibility.
+
+### Dec 24 2026: multinationals with India offices
+
+130 boards probed live, 0 errors. The gain comes from asking each system for India instead of paging through everything:
+
+| Platform | How India is asked for | Details |
+| :--- | :--- | :--- |
+| Workday | Country facet from the first response (sometimes nested under a location group, sometimes only city values) | Opened only for titles a fresher could hold, and never twice for an unchanged posting |
+| Oracle HCM | `locationId` of the India facet, or place keywords when the site doesn't offer one | Same |
+| SmartRecruiters | `country=in` | Same |
+| Eightfold | `location=India` on the public search JSON (Microsoft included) | Same, paced |
+
+A full scan of 451 sources took 4 min 50 s with 2 failures, and raised the main feed from 112 to 456 reachable intern and
+fresher tech roles on a copy of the real database. 92 sources had at least one role for a fresher and keep
+their normal pace; company boards with only experienced India roles drop to every 4 hours, and those with none in India to once a day.
+
+**Off-campus drive blogs**: four public RSS feeds. Only the headline and link are stored, not the article.
+**Programs**: `iitian-vibes/India-Tech-Internships` publishes `desk.json` under CC BY 4.0, credited in the app. Similar
+trackers marked "All rights reserved" are not used.
+
+### What other tools do, and what was taken from them
+
+| Tool | Idea | In Jobby |
+| :--- | :--- | :--- |
+| [Huntr](https://huntr.co/product/job-tracker), [Enhancv](https://enhancv.com/features/job-application-tracker/) | Stage board, next actions, interview dates, notes | Applications page, Today page |
+| [Simplify](https://help.simplify.jobs/articles/2415391-using-copilot-to-autofill-applications) | Autofill from a saved profile | Browser extension; never submits for you |
+| [Hiring.cafe](https://jobright.ai/blog/hiringcafe-review-2026-features-pros-cons-and-alternatives/) | Straight from company sites, many precise filters | "Company site" filter, More filters |
+| [Ghost-job research](https://www.remoterocketship.com/advice/ghost-jobs-report/) | Old and reposted listings are often dead | Age, repost count and "May be closed" warnings |
+| [Baymard, split view](https://baymard.com/blog/accommodations-split-view) | List and detail side by side | Jobs page layout |
+
+Left out on purpose: automatic mass applying, AI-written cover letters, and anything that sends your data to a server.

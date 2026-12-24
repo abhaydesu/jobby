@@ -519,7 +519,7 @@ export function extractSalary(text = '', structured = null) {
 //   remote_restricted  — remote, but limited to another country/region (e.g. "Remote - US")
 //   abroad             — onsite/hybrid outside India
 //   unknown            — no usable location
-const INDIA_CITY_RX = /\b(india|hyderabad|pune|mumbai|gurgaon|gurugram|noida|chennai|delhi|ncr|kolkata|ahmedabad|kochi|jaipur|indore|chandigarh|coimbatore|thiruvananthapuram|trivandrum|mysore|mysuru|bhubaneswar|nagpur|vadodara|lucknow)\b/i;
+const INDIA_CITY_RX = /\b(india|telangana|maharashtra|tamil\s*nadu|haryana|gujarat|kerala|uttar\s+pradesh|rajasthan|west\s+bengal|andhra\s+pradesh|odisha|madhya\s+pradesh|punjab,?\s+in|secunderabad|gandhinagar|navi\s+mumbai|thane|faridabad|ghaziabad|mohali|surat|patna|ranchi|goa|vijayawada|visakhapatnam|vizag|dehradun|guwahati|raipur|bhopal|madurai|tiruchirappalli|trichy|mangalore|mangaluru|hubli|belgaum|belagavi|hyderabad|pune|mumbai|gurgaon|gurugram|noida|chennai|delhi|ncr|kolkata|ahmedabad|kochi|jaipur|indore|chandigarh|coimbatore|thiruvananthapuram|trivandrum|mysore|mysuru|bhubaneswar|nagpur|vadodara|lucknow)\b/i;
 const GLOBAL_REMOTE_RX = /\b(anywhere|worldwide|world\s*wide|global(ly)?|international|apac|asia|any\s+location|all\s+locations|work\s+from\s+home|wfh)\b/i;
 const FOREIGN_REGION_RX = /\b(us|u\.s\.?|usa|united\s+states|america|americas|north\s+america|latam|latin\s+america|canada|mexico|brazil|argentina|colombia|chile|uk|u\.k\.|united\s+kingdom|england|london|ireland|europe|european|eu|emea|germany|france|spain|portugal|netherlands|poland|romania|sweden|switzerland|italy|cet|est|pst|australia|new\s+zealand|anz|japan|singapore|philippines|south\s+africa|nigeria|kenya|israel|dubai|uae|[a-z .]+,\s*(ca|ny|wa|tx|ma|co|il|ga|nc|va|fl|or|az|pa|nj|ut|mn|mi|oh|md|dc))\b/i;
 const BODY_RESTRICTION_RX = /\b(must|should|need\s+to|required\s+to)\s+(be\s+)?(located|based|reside|residing|live)\s+in\s+(the\s+)?(us|u\.s\.|usa|united\s+states|canada|uk|united\s+kingdom|europe|eu)\b|\b(us|usa|u\.s\.|uk|eu|canada)[- ]only\b|\bauthori[sz]ed\s+to\s+work\s+in\s+the\s+(us|u\.s\.|united\s+states)\b/i;
@@ -527,9 +527,11 @@ const BODY_RESTRICTION_RX = /\b(must|should|need\s+to|required\s+to)\s+(be\s+)?(
 export function classifyLocationTier(location = '', workMode = '', text = '') {
   const loc = String(location || '').trim();
   const bodyHead = String(text || '').slice(0, 2500);
-  if (/\b(bangalore|bengaluru|blr|karnataka)\b/i.test(loc)) return 'bangalore';
+  const plain = loc.normalize('NFD').replace(/[\u0300-\u036f]/g, ''); // "Karnātaka" -> "Karnataka"
+  if (/\b(bangalore|bengaluru|blr)\b/i.test(plain)) return 'bangalore';
+  if (/\bkarnataka\b/i.test(plain)) return INDIA_CITY_RX.test(plain.replace(/\bindia\b/gi, ' ')) ? 'india' : 'bangalore';
   const isRemote = workMode === 'remote' || /\b(remote|anywhere|worldwide|wfh|work\s+from\s+home|distributed)\b/i.test(loc);
-  if (INDIA_CITY_RX.test(loc)) {
+  if (INDIA_CITY_RX.test(loc) || /\bIND\b/.test(loc)) {
     if (/\b(bangalore|bengaluru)\b/i.test(bodyHead) && /^\s*india\s*$/i.test(loc)) return 'bangalore';
     return isRemote ? 'remote' : 'india';
   }
@@ -572,8 +574,15 @@ export function classifyRoleCategory(title = '', department = '', text = '') {
     return 'non_tech';
   }
 
+  // Back-office and plant roles that multinational career sites list next to engineering ones
+  const businessRx = /\b(legal|billing|branding|procurement|buyer|sourcing|supply\s+chain|logistics|landside|warehouse|inventory|invoic\w*|receivables?|payables?|treasury|tax(?:ation)?|cost\s+controller|finance|financial\s+(?:analyst|reporting)|fp&a|credit|loan|mortgage|collections|insurance|claims|kyc|aml|compliance|risk\s+(?:management|associate|analyst|and)|reconciliation|fund\s+(?:accounting|services)|portfolio|equity\s+research|trade\s+support|trading\s+services|settlements?|administrative|admin|secretary|front\s+desk|travel|events?|catering|chef|driver|security\s+guard|editorial|content\s+(?:design|analyst|strategist)|translator|linguist|visa\s+expert|crew|machinist|welder|fitter|electrician|technician|operator|assembler|iti\b|diploma|chemis(?:t|try)|biolog(?:y|ist)|pharma\w*|toxicolog\w*|regulatory|medical|patient|nutrition|ca\s+(?:intern\w*|article\w*)|articleship|mba|process\s+(?:associate|trainee|executive)|people\s+(?:partner|operations|ops)|talent|workplace|facilit(?:y|ies)|ehs|sustainability|communications?|partnerships?|alliances?|merchandis\w*|category\s+(?:manager|associate)|store|retail|field\s+service|voice\s+process|non[- ]?tech(?:nical)?)\b/i;
+  const techMarkerRx = /\b(software|developer|programmer|development\s+engineer|full[- ]?stack|front[- ]?end|back[- ]?end|web|data\s+(?:engineer|scien\w+|analy\w+)|\bai\b|\bml\b|machine\s+learning|cloud|devops|\bsre\b|cyber\w*|python|java|\bsde\b|\bqa\b|automation|embedded|firmware|\bit\b|quant\w*|technology|systems?\s+engineer|systems|product\s+manage\w+|product\s+analyst|program\s+manager|engineering\s+manager|site\s+reliability|field\s+engineer|r&d\s+engineer|salesforce)\b/i;
+  if (!hasExplicitEngTitle && businessRx.test(titleStr) && !techMarkerRx.test(titleStr)) {
+    return 'non_tech';
+  }
+
   // Engineering outside software (mechanical/civil/electrical drafting, CAD, plant roles)
-  const coreEngRx = /\b(mechanical|civil|electrical|chemical|process\s+engineering|structural|piping|hvac|production\s+engineer|manufacturing|automobile|\bmep\b|\bbim\b|autocad|solidworks|catia|revit|cnc|nc\s+programmer|photonics|instrumentation|site\s+engineer|quality\s+check)\b/i;
+  const coreEngRx = /\b(mechanical|civil|electrical|chemical|process\s+engineering|structural|piping|hvac|production\s+engineer|manufacturing|automobile|\bmep\b|\bbim\b|autocad|solidworks|catia|revit|cnc|nc\s+programmer|photonics|instrumentation|site\s+engineer|quality\s+check|pcb|(?<!site\s)reliability\s+engineering|industrial\s+engineer|tooling|maintenance|plant\s+engineer|aerospace|propulsion|thermal|stress\s+engineer|cabin|retrofit|welding|cost\s+out|packaging|metallurg\w*|automotive\s+engineer|application\s+engineer\s+-?\s*(?:sales|hvac))\b/i;
   const softwareMarkerRx = /\b(software|developer|development|programming|coding|full[- ]?stack|front[- ]?end|back[- ]?end|web|app|data|ai|ml|cloud|devops|embedded|firmware|sde|swe|it|iiot|iot|automation|cyber|python|java|qa|testing|controls?\s+software)\b/i;
   if (coreEngRx.test(titleStr) && !softwareMarkerRx.test(titleStr)) {
     return 'non_tech';
@@ -611,6 +620,9 @@ export function classifyRoleCategory(title = '', department = '', text = '') {
     return 'product_design';
   }
 
+  // Mass-recruiter drives (TCS NQT, Cognizant GenC) rarely name a role; they're mostly software
+  if (/\boff[- ]campus\b/i.test(titleStr)) return 'swe';
+
   // Fallback on text/department only if unambiguously engineering
   if (/\b(engineering|r&d|research\s+&\s+development)\b/i.test(deptStr) && !nonTechTitleRx.test(titleStr)) {
     return 'swe';
@@ -629,7 +641,7 @@ export function classifyRoleCategory(title = '', department = '', text = '') {
   }
   // Bare early-career titles ("Grad Intern", "Intern II", "Research PhD Intern"): too useful to hide when nothing says non-tech
   const generic = !titleStr
-    .replace(/\b(intern(?:ship)?s?|grad(?:uate)?s?|new|trainee|apprentices?|programm?e?|early|career|entry|level|fresher|external|summer|winter|fall|spring|bachelor'?s|master'?s|phd|or|roles?|i{1,3}|\d+|ind|research|students?|campus|hire|no|work|experience|-)\b/gi, ' ')
+    .replace(/\b(intern(?:ship)?s?|grad(?:uate)?s?|new|trainee|apprentices?|programm?e?|early|career|entry|level|fresher|external|summer|winter|fall|spring|bachelor'?s|master'?s|phd|or|roles?|i{1,3}|\d+|ind|research|students?|college|university|india|campus|hire|no|work|experience|-)\b/gi, ' ')
     .replace(/[^a-z]+/gi, '');
   if (generic) {
     if (/research/i.test(titleStr) && /\b(machine\s+learning|deep\s+learning|\bai\b|\bml\b|llms?)\b/i.test(text)) return 'ai_data';
@@ -725,6 +737,23 @@ export function extractExperience(text = '', title = '') {
     }
   }
 
+  // The other common ways it's written: "Experience: 3-5 yrs", "3 to 5 yrs", "2+ yrs", or in the title itself
+  if (minYoe === null) {
+    const alt =
+      /\bexperience\s*(?:required|needed|level)?\s*[:\-–]?\s*(\d{1,2})\s*(?:(?:-|–|to)\s*(\d{1,2}))?\s*\+?\s*(?:years?|yrs?)\b/i.exec(content) ||
+      /\b(\d{1,2})\s*(?:-|–|to)\s*(\d{1,2})\+?\s*yrs?\b/i.exec(content) ||
+      /\b(\d{1,2})\s*\+\s*yrs?\b/i.exec(content);
+    if (alt && Number(alt[1]) <= 20) {
+      minYoe = Number(alt[1]);
+      if (alt[2] && Number(alt[2]) >= minYoe && Number(alt[2]) <= 30) maxYoe = Number(alt[2]);
+    }
+  }
+  const titleYoe = /\b(\d{1,2})\s*(?:(?:-|–|to)\s*(\d{1,2})\s*|\+\s*)(?:years?|yrs?)\b/i.exec(titleStr);
+  if (titleYoe && Number(titleYoe[1]) <= 20) {
+    minYoe = Number(titleYoe[1]);
+    maxYoe = titleYoe[2] ? Number(titleYoe[2]) : null;
+  }
+
   const roleCategory = classifyRoleCategory(titleStr, '', content);
 
   // Classify seniority from title + body fresher cues (final-year/intern/new-grad aware)
@@ -734,7 +763,7 @@ export function extractExperience(text = '', title = '') {
   const leadRx = /\b(lead|tech\s+lead|team\s+lead|engineering\s+manager|manager)\b/i;
   const seniorRx = /\b(senior|sr\.?|iii|iv|v|l4|l5|l6|founding)\b/i;
   const midTitleRx = /\b(mid[- ]level|(?:software\s+engineer|engineer|developer|sde|swe|mts|member\s+of\s+technical\s+staff|analyst|scientist|designer)[- ]*(?:2|ii)|level\s*2|l3)\b/i;
-  const juniorTitleRx = /\b(junior|jr\.?|entry[- ]level|early[- ]career|new\s+grad(?:uate)?|university\s+grad(?:uate)?|recent\s+grad(?:uate)?|graduate\s+(?:engineer|developer|analyst|program|trainee)|fresher|campus|associate\s+(?:(?:software|frontend|backend|full[- ]?stack|platform|cloud|devops|data|ml|ai|security|qa|quality|test|systems|solutions|technical|research|product|ux|ui|customer\s+experience)\s+)?(?:engineer|developer|scientist|analyst|designer|manager|researcher|architect|sde|swe|pm)|(?:software|engineering|product|data|ai|ml|technical|research|design)\s+associate|apm|sde[- ]?1|sde[- ]?i\b|swe[- ]?1|swe[- ]?i\b|engineer\s+i\b|developer\s+i\b|analyst\s+i\b|level\s*1\b|l1\b|l2\b|2026|2027)\b/i;
+  const juniorTitleRx = /\b(junior|jr\.?|entry[- ]level|early[- ]career|new\s+grad(?:uate)?|university\s+grad(?:uate)?|recent\s+grad(?:uate)?|graduate\s+(?:engineer|developer|analyst|program|trainee)|fresher|campus|associate\s+(?:(?:software|frontend|backend|full[- ]?stack|platform|cloud|devops|data|ml|ai|security|qa|quality|test|systems|solutions|technical|research|product|ux|ui|customer\s+experience)\s+)?(?:engineer|developer|scientist|analyst|designer|manager|researcher|architect|sde|swe|pm)|(?:software|engineering|product|data|ai|ml|technical|research|design)\s+associate|apm|sde[- ]?1|sde[- ]?i\b|swe[- ]?1|swe[- ]?i\b|(?:engineer|engr|developer|analyst|mts|programmer|scientist)[\s,-]*(?:i|1)\b|graduate|apprentice|level\s*1\b|l1\b|freshers?|2026|2027|2028)\b/i;
   const fresherBodyRx = /\b(new\s+grad(?:uate)?s?|recent\s+grad(?:uate)?s?|final[- ]year|pursuing\s+a\s+(?:bachelor|master|degree|b\.?tech|b\.?e|b\.?s)|0\s*(?:-|–|to)\s*[12]\+?\s*years|less\s+than\s+[12]\s+years|no\s+prior\s+experience|entry[- ]level|early[- ]career|university\s+recruiting|fresher)\b/i;
 
   const isExplicitEntryException = /\b(associate\s+product\s+manager|apm|junior\s+.*manager|inbound\s+product\s+manager\s*\(.*202\d\)|program\s+manager\s+intern)\b/i.test(titleStr);
@@ -745,7 +774,11 @@ export function extractExperience(text = '', title = '') {
     seniorRx.test(titleStr);
 
   let seniority = 'unknown';
-  if (internRx.test(titleStr)) {
+  // "Graduate Engineer Trainee" is a full-time fresher job, not an internship
+  const gradTraineeRx = /\b(?:graduate\b.*\btrainee|post\s*graduate\s+trainee|\bget\b\s*(?:20\d\d|-))/i;
+  if (gradTraineeRx.test(titleStr) && !/\bintern/i.test(titleStr)) {
+    seniority = 'junior';
+  } else if (internRx.test(titleStr)) {
     seniority = 'intern';
   } else if (execRx.test(titleStr)) {
     seniority = 'executive';
@@ -778,23 +811,33 @@ export function extractExperience(text = '', title = '') {
   return { min: minYoe, max: maxYoe, seniority };
 }
 
+/** "2025-2027" and "2025 to 2027" mean every year between; "2026/2027" means just those two. */
+function expandBatchYears(raw) {
+  const years = (raw.match(/202[2-9]/g) || []).map(Number);
+  const out = new Set(years);
+  for (const m of raw.matchAll(/(202[2-9])\s*(?:-|–|to)\s*(202[2-9])/g)) {
+    for (let y = Number(m[1]); y <= Number(m[2]); y++) out.add(y);
+  }
+  return Array.from(out, String);
+}
+
 export function extractEligibility(text = '', title = '') {
   const content = `${title || ''}\n${text || ''}`;
   const batches = new Set();
 
   const prefixBatchRx =
-    /(?:class\s+of|batch(?:\s+of)?|pass[- ]?outs?(?:\s+of)?|graduat(?:ing|es?|ion)\s+(?:in|of|year|batch)?|cohort(?:\s+of)?)\s*[:\-]?\s*(202[2-9](?:\s*(?:\/|,|&|and|or|-|to)\s*202[2-9])*)/gi;
+    /(?:class\s+of|batch(?:\s+of)?|pass[- ]?outs?(?:\s+of)?|graduat(?:ing|es?|ion)\s+(?:in|of|year|batch)?|cohort(?:\s+of)?)\s*[:\-]?\s*(202[2-9](?:\s*(?:\/|,|&|and|or|-|–|to)\s*202[2-9])*)/gi;
   let m;
   while ((m = prefixBatchRx.exec(content)) !== null) {
-    for (const yr of m[1].match(/202[2-9]/g) || []) {
+    for (const yr of expandBatchYears(m[1])) {
       batches.add(yr);
     }
   }
 
   const suffixBatchRx =
-    /(202[2-9](?:\s*(?:\/|,|&|and|or|-|to)\s*202[2-9])*)\s*(?:batch|pass[- ]?outs?|graduating(?:\s+batch)?|grads?|graduates?)/gi;
+    /(202[2-9](?:\s*(?:\/|,|&|and|or|-|–|to)\s*202[2-9])*)\s*(?:batch|pass[- ]?outs?|graduating(?:\s+batch)?|grads?|graduates?)/gi;
   while ((m = suffixBatchRx.exec(content)) !== null) {
-    for (const yr of m[1].match(/202[2-9]/g) || []) {
+    for (const yr of expandBatchYears(m[1])) {
       batches.add(yr);
     }
   }
@@ -836,6 +879,14 @@ export function extractEligibility(text = '', title = '') {
     if (rx.test(content)) degrees.push(label);
   }
 
+  // "Research PhD Intern" is closed to a B.Tech student whatever the body says; "BS/MS/PhD Intern" is not
+  const t = String(title || '');
+  const advancedOnly = /\b(ph\.?\s?d|doctoral|post-?doc\w*)\b/i.test(t) && !/\b(b\.?tech|bachelor\w*|bs|b\.?e|ug|undergrad\w*|ms|master\w*|m\.?tech)\b/i.test(t)
+    ? 'PhD'
+    : /\bmba\b/i.test(t)
+      ? 'MBA'
+      : null;
+
   const branches = [];
   const branchPatterns = [
     ['CS', /\b(?:computer\s+science|cse?|cs\/it)\b/i],
@@ -853,6 +904,7 @@ export function extractEligibility(text = '', title = '') {
     minCgpa,
     degrees,
     branches,
+    ...(advancedOnly ? { advancedOnly } : {}),
   };
 }
 
@@ -899,7 +951,39 @@ export function extractVisaSponsorship(text = '', explicitFlag = false) {
   return /\b(visa\s+sponsorship|h-?1b\s+sponsorship|sponsor\s+visas?|relocation\s+(?:and|&)\s+visa|sponsorship\s+(?:is\s+)?available)\b/i.test(content);
 }
 
-export function extractFlags({ sourceType, title = '', salaryMin, isSalaryEstimated, workMode, visaSponsorship, postedAt, experienceMin }, text = '') {
+const NEGATED_RX = /\b(?:no|not|never|without|zero|free\s+of|don'?t|do\s+not|doesn'?t|does\s+not|won'?t|will\s+never|beware|fraud\w*|scam\w*|fake|impersonat\w*)\b[^.!?\n]{0,90}$/i;
+
+/**
+ * Patterns that placement cells and Internshala/AICTE warn students about. A company's own careers page often
+ * carries the opposite notice ("we never charge a fee"), so negated mentions don't count.
+ */
+export function extractScamSignals(text = '', isDirectEmployer = false) {
+  const body = String(text || '');
+  const hit = (rx) => {
+    for (const m of body.matchAll(new RegExp(rx.source, 'gi'))) {
+      const after = body.slice(m.index + m[0].length, m.index + m[0].length + 60);
+      if (!NEGATED_RX.test(body.slice(Math.max(0, m.index - 140), m.index)) && !/^\s*(?:is|are|will)?\s*(?:not|never)\b/i.test(after)) return true;
+    }
+    return false;
+  };
+  const out = [];
+  if (
+    hit(/\b(?:registration|training|security|application|joining|certificat(?:e|ion)|onboarding|enrol?l?ment|programme?|course|laptop|kit|caution)\s+(?:fees?|deposit|charges?)\b/) ||
+    hit(/\brefundable\s+(?:deposit|fee|amount)\b/) ||
+    hit(/\b(?:pay|deposit)\s+(?:a\s+|an\s+)?(?:amount\s+of\s+)?(?:₹|rs\.?|inr)\s*\d/)
+  ) {
+    out.push('Asks for money');
+  }
+  if (hit(/\b(?:service|employment|training)\s+(?:bond|agreement\s+of\s+\d)\b/) || hit(/\b(?:\d(?:\.\d)?|one|two|three)[- ]?(?:years?|yrs?|months?)\s+(?:service\s+)?bond\b/) || hit(/\bbond\s+(?:of|period|for)\s+\d/)) {
+    out.push('Service bond');
+  }
+  if (!isDirectEmployer && (hit(/\b(?:whats\s?app|telegram)\b[^.\n]{0,60}(?:\+?\d[\d\s-]{8,}|resume|\bcv\b|apply|contact|join|t\.me)/) || hit(/\b(?:resume|cv|apply|contact|join)\b[^.\n]{0,40}\b(?:whats\s?app|telegram)\b/))) {
+    out.push('Applies over WhatsApp/Telegram');
+  }
+  return out;
+}
+
+export function extractFlags({ sourceType, title = '', salaryMin, isSalaryEstimated, workMode, visaSponsorship, experienceMin }, text = '') {
   const greenFlags = [];
   const redFlags = [];
   const body = String(text || '');
@@ -908,45 +992,33 @@ export function extractFlags({ sourceType, title = '', salaryMin, isSalaryEstima
   const atsTypes = new Set([
     'greenhouse', 'ashby', 'lever', 'smartrecruiters', 'workable', 'recruitee',
     'rippling', 'pinpoint', 'workday', 'oracle_hcm', 'personio', 'teamtailor',
-    'keka', 'zohorecruit', 'freshteam', 'amazon', 'google', 'atlassian',
+    'keka', 'zohorecruit', 'freshteam', 'eightfold', 'amazon', 'google', 'atlassian',
   ]);
-  if (atsTypes.has(sourceType)) greenFlags.push('Direct ATS Posting');
-  if (sourceType === 'simplify') greenFlags.push('Verified Early-Career Feed');
-  if (sourceType === 'hackernews' || sourceType === 'yc') greenFlags.push('Direct Startup / Founder Post');
-  if (salaryMin && !isSalaryEstimated) greenFlags.push('Transparent Salary');
-  if (workMode === 'remote') greenFlags.push('Remote Friendly');
-  if (visaSponsorship) greenFlags.push('Visa Sponsorship');
-  if (/\b(?:class\s+of\s+|graduating\s+(?:in\s+)?|summer\s+|winter\s+|new\s+grad(?:uate)?\s+)?202[67]\b/i.test(titleAndBody)) {
-    greenFlags.push('Class of 2026/2027 Eligible');
-  }
+  if (atsTypes.has(sourceType)) greenFlags.push('Company site');
+  if (sourceType === 'simplify') greenFlags.push('Early-career list');
+  if (sourceType === 'hackernews' || sourceType === 'yc') greenFlags.push('Posted by the startup');
+  if (salaryMin && !isSalaryEstimated) greenFlags.push('Pay listed');
+  if (workMode === 'remote') greenFlags.push('Remote');
+  if (visaSponsorship) greenFlags.push('Visa sponsorship');
   if (/\b(pre[- ]placement\s+offer|\bppo\b|return\s+(?:full[- ]time\s+)?offer|convert\s+to\s+full[- ]time|intern[- ]to[- ]full[- ]time|full[- ]time\s+conversion)\b/i.test(body)) {
-    greenFlags.push('Intern-to-FTE / PPO Signal');
+    greenFlags.push('Full-time offer possible (PPO)');
   }
   if (/\b(equity|stock\s+options|rsu|401\s*\(?k\)?|unlimited\s+pto)\b/i.test(body)) {
-    greenFlags.push('Equity / Strong Benefits');
+    greenFlags.push('Equity');
   }
 
-  if (postedAt) {
-    const ageMs = Date.now() - new Date(postedAt).getTime();
-    const ageHours = ageMs / (1000 * 60 * 60);
-    if (Number.isFinite(ageHours) && ageHours <= 48 && ageHours >= -24) {
-      greenFlags.push('Fresh (< 48h)');
-    } else if (Number.isFinite(ageHours) && ageHours > 24 * 35) {
-      redFlags.push('Stale (> 35d old)');
-    }
+  if (/\bunpaid\b(?!\s+(?:leave|time|overtime|parental|medical|break|work|sick))|\b(?:volunteer\s+basis|commission[- ]only|equity[- ]only)\b/i.test(body)) {
+    redFlags.push('Unpaid or equity-only');
   }
-
-  if (/\b(unpaid|volunteer\s+basis|commission\s+only|equity\s+only)\b/i.test(body)) {
-    redFlags.push('Unpaid / Equity-Only Signal');
-  }
+  redFlags.push(...extractScamSignals(titleAndBody, atsTypes.has(sourceType)));
   if (/\b(security\s+clearance|ts\/sci|top\s+secret\s+clearance)\b/i.test(body)) {
-    redFlags.push('Security Clearance Required');
+    redFlags.push('Security clearance needed');
   }
   if (/\b(24\/7\s+on[- ]call|heavy\s+on[- ]call|fast[- ]paced\s+wear\s+many\s+hats)\b/i.test(body)) {
-    redFlags.push('High Workload / On-Call');
+    redFlags.push('Heavy on-call');
   }
   if (experienceMin && experienceMin >= 10) {
-    redFlags.push('10+ Years Exp Required');
+    redFlags.push('10+ years experience');
   }
 
   return { greenFlags, redFlags };

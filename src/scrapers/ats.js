@@ -1,5 +1,6 @@
 // Tier 1: Direct ATS Public JSON API Adapters
-// Greenhouse, Ashby HQ, Lever, SmartRecruiters, Workable, Recruitee
+// Greenhouse, Ashby HQ, Lever, Workable, Recruitee, Rippling, Pinpoint, plus the Workday/Oracle parsers.
+// The multinational scrapers (Workday, Oracle, SmartRecruiters, Eightfold) live in india-first.js.
 
 import { fetchJson, fetchText, normalizeJobPayload } from './normalize.js';
 import { decodeHtmlEntities } from '../nlp.js';
@@ -26,7 +27,8 @@ export async function scrapeGreenhouse(source) {
       descriptionHtml: job.content || '',
       applyUrl: job.absolute_url || `https://boards.greenhouse.io/${slug}/jobs/${job.id}`,
       companyUrl: `https://boards.greenhouse.io/${slug}`,
-      postedAt: job.updated_at || job.first_published || null,
+      // first_published, not updated_at: any edit bumps updated_at and made months-old jobs look new
+      postedAt: job.first_published || job.updated_at || null,
     })
   );
 }
@@ -131,58 +133,6 @@ export async function scrapeLever(source) {
       applyUrl: job.hostedUrl || job.applyUrl,
       companyUrl: `https://jobs.lever.co/${slug}`,
       postedAt: job.createdAt || null,
-    });
-  });
-}
-
-export async function scrapeSmartRecruiters(source) {
-  const { slug, companyName, query = '' } = source.config;
-  const opts = reqOpts(source);
-  const queryPart = query ? `&q=${encodeURIComponent(query)}` : '';
-  const listUrl = `https://api.smartrecruiters.com/v1/companies/${encodeURIComponent(slug)}/postings?limit=60${queryPart}`;
-  const data = await fetchJson(listUrl, opts);
-  const items = Array.isArray(data?.content) ? data.content : [];
-
-  const detailResults = await Promise.allSettled(
-    items.slice(0, 20).map((item) =>
-      fetchJson(`https://api.smartrecruiters.com/v1/companies/${encodeURIComponent(slug)}/postings/${item.id}`, {
-        ...opts,
-        timeoutMs: 12000,
-      })
-    )
-  );
-
-  return items.map((item, idx) => {
-    const detail = idx < 20 && detailResults[idx]?.status === 'fulfilled' ? detailResults[idx].value : null;
-    const locObj = item.location || {};
-    const locText = [locObj.city, locObj.region, locObj.country].filter(Boolean).join(', ');
-    let descHtml = '';
-    if (detail?.jobAd?.sections) {
-      const secs = detail.jobAd.sections;
-      descHtml = [
-        secs.companyDescription?.text,
-        secs.jobDescription?.text,
-        secs.qualifications?.text,
-        secs.additionalInformation?.text,
-      ]
-        .filter(Boolean)
-        .join('\n');
-    }
-
-    return normalizeJobPayload({
-      sourceId: source.id,
-      sourceType: 'smartrecruiters',
-      externalId: item.id,
-      title: item.name,
-      company: item.company?.name || companyName || source.name,
-      department: item.department?.label || '',
-      location: locObj.remote ? `${locText ? `${locText} ` : ''}(Remote)` : locText,
-      explicitRemote: Boolean(locObj.remote),
-      employmentType: item.typeOfEmployment?.label || 'Full-Time',
-      descriptionHtml: descHtml,
-      applyUrl: detail?.postingUrl || `https://jobs.smartrecruiters.com/${slug}/${item.id}`,
-      companyUrl: `https://jobs.smartrecruiters.com/${slug}`,
-      postedAt: item.releasedDate || null,
     });
   });
 }
@@ -388,82 +338,6 @@ export function parseWorkdayListings(data, detailMap = new Map(), source = {}) {
     });
 }
 
-export async function scrapeWorkday(source) {
-  const { tenant, wdNum, site } = source.config;
-  const opts = reqOpts(source, 35000);
-  const cxsBase = `https://${encodeURIComponent(tenant)}.wd${wdNum}.myworkdayjobs.com/wday/cxs/${encodeURIComponent(tenant)}/${encodeURIComponent(site)}`;
-  const searchTerms = ['intern', 'new grad', 'university', 'graduate', 'entry level', 'associate'];
-
-  const byPath = new Map();
-  let indiaFacetQuery = null;
-
-  for (let i = 0; i < searchTerms.length; i++) {
-    const data = await fetchJson(`${cxsBase}/jobs`, {
-      ...opts,
-      method: 'POST',
-      body: { appliedFacets: {}, limit: 20, offset: 0, searchText: searchTerms[i] },
-    }).catch(() => null);
-    if (!data) continue;
-
-    if (!indiaFacetQuery && Array.isArray(data.facets)) {
-      for (const f of data.facets) {
-        const indiaVal = (f.values || []).find((v) => /^India$/i.test(String(v.descriptor || '').trim()));
-        if (indiaVal?.id && f.facetParameter) {
-          indiaFacetQuery = { [f.facetParameter]: [indiaVal.id] };
-          break;
-        }
-      }
-    }
-
-    for (const item of data.jobPostings || []) {
-      if (item?.externalPath && !byPath.has(item.externalPath)) {
-        byPath.set(item.externalPath, item);
-      }
-    }
-  }
-
-  if (indiaFacetQuery) {
-    const indiaData = await fetchJson(`${cxsBase}/jobs`, {
-      ...opts,
-      method: 'POST',
-      body: { appliedFacets: indiaFacetQuery, limit: 20, offset: 0, searchText: '' },
-    }).catch(() => null);
-    for (const item of indiaData?.jobPostings || []) {
-      if (item?.externalPath && !byPath.has(item.externalPath)) {
-        byPath.set(item.externalPath, item);
-      }
-    }
-  }
-
-  const allItems = Array.from(byPath.values());
-  const priorityCandidates = allItems
-    .filter((p) => {
-      const t = String(p.title || '');
-      const l = String(p.locationsText || '');
-      const isSenior = /\b(senior|sr\.?|staff|principal|director|vp|vice\s+president|manager)\b/i.test(t);
-      const isEarlyOrIndia = /\b(intern|co-?op|new\s+grad|graduate|university|fresher|entry|2026|2027|india|bangalore|bengaluru)\b/i.test(`${t} ${l}`);
-      return !isSenior && isEarlyOrIndia;
-    })
-    .sort((a, b) => {
-      const aIn = /india|bangalore|bengaluru/i.test(a.locationsText || '') ? 0 : 1;
-      const bIn = /india|bangalore|bengaluru/i.test(b.locationsText || '') ? 0 : 1;
-      return aIn - bIn;
-    });
-
-  const detailTargets = priorityCandidates.slice(0, 12);
-  const detailMap = new Map();
-  const detailResults = await Promise.allSettled(
-    detailTargets.map((item) => fetchJson(`${cxsBase}${item.externalPath}`, { ...opts, timeoutMs: 12000 }))
-  );
-  detailResults.forEach((r, idx) => {
-    if (r.status === 'fulfilled' && r.value) {
-      detailMap.set(detailTargets[idx].externalPath, r.value);
-    }
-  });
-
-  return parseWorkdayListings({ jobPostings: allItems }, detailMap, source);
-}
-
 function readXmlTag(block, tag) {
   const rx = new RegExp(`<${tag}(?:\\s[^>]*)?>([\\s\\S]*?)<\\/${tag}>`, 'i');
   const m = rx.exec(block);
@@ -491,7 +365,7 @@ export function parseOracleHcm(data, source = {}) {
         ? req.secondaryLocations.map((l) => l.Name || l.CountryCode).filter(Boolean)
         : [];
       const loc = [req.PrimaryLocation, ...secLocs.slice(0, 2)].filter(Boolean).join(', ') || 'Unspecified';
-      const descParts = [
+      const descParts = req.fullHtml || [
         req.ShortDescriptionStr,
         req.ExternalResponsibilitiesStr,
         req.ExternalQualificationsStr,
@@ -517,27 +391,6 @@ export function parseOracleHcm(data, source = {}) {
         postedAt: req.PostedDate || null,
       });
     });
-}
-
-export async function scrapeOracleHcm(source) {
-  const { host, site } = source.config;
-  const opts = reqOpts(source, 30000);
-  const keywords = ['intern', 'graduate', 'software', 'engineer'];
-  const byId = new Map();
-
-  for (const kw of keywords) {
-    const url = `https://${host}/hcmRestApi/resources/latest/recruitingCEJobRequisitions?onlyData=true&expand=requisitionList.secondaryLocations&finder=findReqs;siteNumber=${encodeURIComponent(site)},keyword=${encodeURIComponent(kw)},limit=25`;
-    const data = await fetchJson(url, opts).catch(() => null);
-    for (const grp of data?.items || []) {
-      for (const req of grp?.requisitionList || []) {
-        if (req?.Id && !byId.has(req.Id)) {
-          byId.set(req.Id, req);
-        }
-      }
-    }
-  }
-
-  return parseOracleHcm({ items: [{ requisitionList: Array.from(byId.values()) }] }, source);
 }
 
 export function parsePersonioXml(xml = '', source = {}) {

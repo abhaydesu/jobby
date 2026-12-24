@@ -53,6 +53,11 @@ function normalizeWeights(weights = {}) {
   };
 }
 
+/** A final-year student graduates next summer: from July on that's next year. */
+export function defaultGraduationYear(now = new Date()) {
+  return now.getMonth() >= 6 ? now.getFullYear() + 1 : now.getFullYear();
+}
+
 export function scoreJobAgainstProfile(job, profile) {
   const w = normalizeWeights(profile?.weights);
   const jobTitle = String(job.title || '');
@@ -311,14 +316,17 @@ export function scoreJobAgainstProfile(job, profile) {
   }
 
   const eligibility = job.eligibility || extractEligibility(job.description_text || '', job.title || '');
-  const resumeBatchMatch = /\b202[567]\b/.exec(`${profile?.headline || ''} ${profile?.resume_text || ''}`);
-  const profileBatch = String(profile?.graduation_year || resumeBatchMatch?.[0] || '2026');
+  const profileBatch = String(profile?.graduation_year || defaultGraduationYear());
   const profileCgpa = profile?.cgpa != null ? Number(profile.cgpa) : null;
   const profileDegree = String(profile?.degree || 'B.Tech');
 
   let eligibilityFit = 'open';
   let eligibilityNote = '';
-  if (eligibility.batches?.length > 0 && !eligibility.batches.includes(profileBatch)) {
+  if (eligibility.advancedOnly && !new RegExp(eligibility.advancedOnly, 'i').test(profileDegree)) {
+    eligibilityFit = 'degree_mismatch';
+    eligibilityNote = `${eligibility.advancedOnly} students only`;
+    bonusPts -= 35;
+  } else if (eligibility.batches?.length > 0 && !eligibility.batches.includes(profileBatch)) {
     eligibilityFit = 'batch_mismatch';
     eligibilityNote = `Requires batch ${eligibility.batches.join('/')}`;
     bonusPts -= 25;
@@ -374,6 +382,45 @@ export function scoreJobAgainstProfile(job, profile) {
   };
 }
 
+/** The facts application forms keep asking for: name, email, phone, links, graduation year, CGPA. */
+export function extractResumeDetails(text = '') {
+  const lines = String(text).split(/\r?\n/).map((l) => l.trim()).filter(Boolean);
+  const contact = {};
+  const email = /[\w.+-]+@[\w-]+(?:\.[\w-]+)+/.exec(text)?.[0];
+  if (email) contact.email = email;
+  const phone = /(?:\+?91[\s-]?)?\b[6-9]\d{4}[\s-]?\d{5}\b/.exec(text)?.[0];
+  if (phone) contact.phone = phone.trim();
+  const link = (rx) => {
+    const m = rx.exec(text)?.[0];
+    return m ? `https://${m.replace(/^https?:\/\//i, '').replace(/[).,;|]+$/, '')}` : '';
+  };
+  const linkedin = link(/(?:https?:\/\/)?(?:www\.)?linkedin\.com\/in\/[\w%-]+/i);
+  const github = link(/(?:https?:\/\/)?(?:www\.)?github\.com\/[\w-]+/i);
+  if (linkedin) contact.linkedin = linkedin;
+  if (github) contact.github = github;
+
+  // The name is nearly always the first line that is just 2-4 words
+  const nameLine = lines.slice(0, 4).find((l) => /^[A-Za-z][A-Za-z.'-]*(?:\s+[A-Za-z][A-Za-z.'-]*){1,3}$/.test(l) && !/\b(resume|curriculum|vitae|engineer|developer|student|profile|summary|education)\b/i.test(l));
+  const out = { contact };
+  if (nameLine) {
+    const name = nameLine === nameLine.toUpperCase() ? nameLine.toLowerCase().replace(/\b\w/g, (c) => c.toUpperCase()) : nameLine;
+    out.name = name;
+    const parts = name.split(/\s+/);
+    contact.first_name = parts[0];
+    contact.last_name = parts.slice(1).join(' ');
+  }
+  const cgpa = /\b(?:cgpa|cpi|gpa)\b\s*[:\-–]?\s*(\d{1,2}(?:\.\d{1,2})?)|\b(\d(?:\.\d{1,2})?)\s*(?:\/\s*10)?\s*(?:cgpa|cpi)\b/i.exec(text);
+  const g = cgpa ? Number(cgpa[1] || cgpa[2]) : NaN;
+  if (g >= 4 && g <= 10) out.cgpa = g;
+  // "2023 – 2027" next to the degree, "Expected 2027", "Class of 2027"
+  const grad =
+    /\b(?:expected|graduat\w*|class\s+of|batch(?:\s+of)?)\b[^\n]{0,25}?\b(20[23]\d)\b/i.exec(text) ||
+    /\b20[12]\d\s*(?:-|–|—|to)\s*(?:[A-Za-z]{3,9}\.?\s*)?(20[23]\d)\b(?=[^\n]*(?:\n[^\n]*){0,2}\b(?:b\.?\s?tech|b\.?e\b|bachelor|m\.?\s?tech|mca|bca|b\.?sc|university|institute|college))/i.exec(text) ||
+    /\b(?:b\.?\s?tech|b\.?e\b|bachelor|m\.?\s?tech|mca|bca|b\.?sc|university|institute|college)[^\n]*(?:\n[^\n]*){0,2}?\b20[12]\d\s*(?:-|–|—|to)\s*(?:[A-Za-z]{3,9}\.?\s*)?(20[23]\d)\b/i.exec(text);
+  if (grad) out.graduation_year = Number(grad[1]);
+  return out;
+}
+
 export function parseResumeText(resumeText = '') {
   const text = String(resumeText || '');
   const extractedSkills = extractSkills(text, []);
@@ -418,6 +465,7 @@ export function parseResumeText(resumeText = '') {
   else if (yoe >= 6) preferredSeniority = ['senior', 'staff', 'lead'];
 
   return {
+    ...extractResumeDetails(text),
     primary_skills: extractedSkills.slice(0, 14),
     secondary_skills: extractedSkills.slice(14, 24),
     experience_years: yoe,
@@ -504,7 +552,8 @@ export function generateOutreachKit(job = {}, profile = {}) {
 
   const candidateName =
     profile?.name && !/^final-year student profile$/i.test(profile.name.trim()) ? profile.name.trim() : '[Your Name]';
-  const candidateHeadline = profile?.headline || 'final-year CS student & software engineer';
+  // Only the first part of "Final-Year CS Student • SWE / AI Engineer" reads as a sentence
+  const candidateHeadline = String(profile?.headline || 'final-year CS student & software engineer').split(/\s+[•|·—]\s+/)[0].trim().replace(/^final[- ]year(?= )/i, 'final-year').replace(/^(final-year .*)\bStudent\b/, '$1student');
   // "I'm a final-year CS student…" / "I'm an SDE…": keep acronyms and stack names as written
   const headlinePhrase = /^[A-Z][a-z]/.test(candidateHeadline)
     ? candidateHeadline.charAt(0).toLowerCase() + candidateHeadline.slice(1)

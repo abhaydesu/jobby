@@ -9,7 +9,6 @@ import {
   updateProfile,
   queryJobs,
   getJobById,
-  updateJobStatus,
   getSourcesHealth,
   getTopSkills,
   getSourceCandidates,
@@ -23,6 +22,7 @@ import {
   deleteJobsFtsWhere,
   maybePruneDatabase,
   compactDatabaseOnce,
+  dropUnreachableOnce,
   blockCompanyInProfile,
 } from './db.js';
 import { parseResumeText, generateOutreachKit } from './matcher.js';
@@ -31,9 +31,23 @@ import { normalizeJobPayload } from './scrapers/normalize.js';
 import { discoverCareerPage } from './scrapers/fingerprinter.js';
 import { resolveOffsiteAtsUrls, scanJobsForAtsCandidates } from './scrapers/autodiscover.js';
 import { parseJobAlertEmail } from './importer.js';
-import { ScrapeScheduler } from './scheduler.js';
+import {
+  updateJob,
+  getJobEvents,
+  addManualJob,
+  getToday,
+  getInsights,
+  listSavedSearches,
+  createSavedSearch,
+  touchSavedSearch,
+  deleteSavedSearch,
+  buildCalendar,
+  setWeeklyGoal,
+} from './tracker.js';
+import { getPrograms, hideProgram } from './scrapers/offcampus.js';
+import { ScrapeScheduler, effectiveIntervalMins } from './scheduler.js';
 import { getEmailSyncStatus, saveEmailSyncConfig, clearEmailSyncConfig } from './mail-sync.js';
-import { listManualChecks, markManualCheck } from './manual-checks.js';
+import { listManualChecks, markManualCheck, sourceCareersUrl } from './manual-checks.js';
 
 const __dirname = path.dirname(fileURLToPath(import.meta.url));
 const ROOT_DIR = path.resolve(__dirname, '..');
@@ -68,6 +82,12 @@ function isLocalhostReq(req) {
   if (!origin) return true;
   if (origin.startsWith('chrome-extension://')) return true;
   return /^https?:\/\/(127\.0\.0\.1|localhost)(:\d+)?$/i.test(origin);
+}
+
+function isTrustedCaller(req) {
+  const host = String(req.headers.host || '').replace(/:\d+$/, '').toLowerCase();
+  if (!['localhost', '127.0.0.1', '[::1]'].includes(host)) return false;
+  return isLocalhostReq(req);
 }
 
 function getIngestCorsHeaders(req) {
@@ -110,6 +130,7 @@ async function readJsonBody(req) {
 export function createApp({ dbPath } = {}) {
   const db = initDb(dbPath);
   seedDefaultSources(db);
+  dropUnreachableOnce(db);
   if (getSetting(db, 'classifier_version') !== CLASSIFIER_VERSION) {
     syncFresherProfileAndReclassify(db);
     setSetting(db, 'classifier_version', CLASSIFIER_VERSION);
@@ -138,6 +159,12 @@ export function createApp({ dbPath } = {}) {
     const reqUrl = new URL(req.url || '/', `http://${req.headers.host || 'localhost'}`);
     const pathname = reqUrl.pathname;
     const method = req.method || 'GET';
+
+    // Your resume, contact details and notes live behind this port. Only this machine may talk to it: a page on
+    // another site can't post to it (Origin), nor reach it by pointing its own domain at 127.0.0.1 (Host).
+    if (pathname.startsWith('/api/') && !isTrustedCaller(req)) {
+      return sendJson(res, 403, { error: 'Forbidden' });
+    }
 
     try {
       // SSE Live Events Stream
@@ -176,6 +203,8 @@ export function createApp({ dbPath } = {}) {
           status: sp.get('status') || '',
           maxAgeDays: Number(sp.get('maxAgeDays') || 0),
           firstSeenHours: Number(sp.get('firstSeenHours') || 0),
+          firstSeenAfter: sp.get('firstSeenAfter') || '',
+          hideRisky: sp.get('hideRisky') === 'true' || sp.get('hideRisky') === '1',
           visaOnly: sp.get('visaOnly') === 'true' || sp.get('visaOnly') === '1',
           hasSalaryOnly: sp.get('hasSalaryOnly') === 'true' || sp.get('hasSalaryOnly') === '1',
           directOnly: sp.get('directOnly') === 'true' || sp.get('directOnly') === '1',
@@ -187,6 +216,37 @@ export function createApp({ dbPath } = {}) {
           includeStats: sp.get('includeStats') !== '0' && sp.get('includeStats') !== 'false',
         });
         return sendJson(res, 200, result);
+      }
+
+      if (method === 'POST' && pathname === '/api/jobs') {
+        return sendJson(res, 201, { job: addManualJob(db, await readJsonBody(req)) });
+      }
+
+      if (method === 'GET' && pathname === '/api/today') return sendJson(res, 200, getToday(db));
+      if (method === 'GET' && pathname === '/api/insights') return sendJson(res, 200, getInsights(db));
+      if (method === 'PUT' && pathname === '/api/goal') {
+        const body = await readJsonBody(req);
+        return sendJson(res, 200, { goal: setWeeklyGoal(db, body.goal) });
+      }
+
+      if (method === 'GET' && pathname === '/api/programs') return sendJson(res, 200, await getPrograms(db));
+      const programMatch = /^\/api\/programs\/([^/]+)$/.exec(pathname);
+      if (programMatch && method === 'DELETE') return sendJson(res, 200, { hidden: hideProgram(db, decodeURIComponent(programMatch[1])) });
+
+      if (pathname === '/api/searches') {
+        if (method === 'GET') return sendJson(res, 200, { searches: listSavedSearches(db) });
+        if (method === 'POST') return sendJson(res, 201, { search: createSavedSearch(db, await readJsonBody(req)) });
+      }
+      const searchMatch = /^\/api\/searches\/([^/]+)(\/viewed)?$/.exec(pathname);
+      if (searchMatch) {
+        const id = decodeURIComponent(searchMatch[1]);
+        const ok = method === 'DELETE' ? deleteSavedSearch(db, id) : method === 'POST' && searchMatch[2] ? touchSavedSearch(db, id) : null;
+        if (ok !== null) return sendJson(res, ok ? 200 : 404, ok ? { ok } : { error: 'Saved search not found' });
+      }
+
+      if (method === 'GET' && pathname === '/api/calendar.ics') {
+        res.writeHead(200, { 'Content-Type': 'text/calendar; charset=utf-8', 'Content-Disposition': 'attachment; filename="jobby.ics"', 'Cache-Control': 'no-store' });
+        return res.end(buildCalendar(db));
       }
 
       // CSV Export (Pipeline / Startups / Feed)
@@ -287,16 +347,13 @@ export function createApp({ dbPath } = {}) {
           const job = getJobById(db, jobId);
           if (!job) return sendJson(res, 404, { error: 'Job not found' });
           const outreach = generateOutreachKit(job, getProfile(db));
-          return sendJson(res, 200, { job, outreach });
+          return sendJson(res, 200, { job, outreach, events: getJobEvents(db, jobId) });
         }
         if (method === 'PATCH') {
           const body = await readJsonBody(req);
-          const updated = updateJobStatus(db, jobId, {
-            status: body.status,
-            user_notes: body.user_notes,
-          });
+          const updated = updateJob(db, jobId, body);
           if (!updated) return sendJson(res, 404, { error: 'Job not found' });
-          return sendJson(res, 200, { job: updated });
+          return sendJson(res, 200, { job: updated, events: getJobEvents(db, jobId) });
         }
       }
 
@@ -542,8 +599,15 @@ export function createApp({ dbPath } = {}) {
 
       if (pathname === '/api/sources') {
         if (method === 'GET') {
-          const rows = db.prepare('SELECT * FROM sources ORDER BY tier ASC, total_active_jobs DESC, name ASC').all();
-          return sendJson(res, 200, { sources: rows.map(hydrateSourceRow) });
+          const rows = db
+            .prepare(`
+              SELECT s.*, COALESCE(h.error_streak, 0) AS error_streak FROM sources s LEFT JOIN source_health h ON h.source_id = s.id
+              ORDER BY COALESCE(s.yield_early, 0) DESC, COALESCE(s.yield_reachable, 0) DESC, s.name ASC
+            `)
+            .all();
+          return sendJson(res, 200, {
+            sources: rows.map((r) => ({ ...hydrateSourceRow(r), effective_interval_mins: effectiveIntervalMins(r), careers_url: sourceCareersUrl(r.type, hydrateSourceRow(r).config) || null })),
+          });
         }
         if (method === 'POST') {
           const body = await readJsonBody(req);
@@ -672,8 +736,11 @@ export function createApp({ dbPath } = {}) {
           return sendJson(res, 200, { source: hydrateSourceRow(updated) });
         }
         if (method === 'DELETE') {
-          deleteJobsFtsWhere(db, 'source_id = ?', sourceId);
-          db.prepare('DELETE FROM jobs WHERE source_id = ?').run(sourceId);
+          // Anything saved, applied to or annotated outlives its source
+          const own = "source_id = ? AND status IN ('new', 'dismissed') AND user_notes = ''";
+          deleteJobsFtsWhere(db, own, sourceId);
+          db.prepare(`DELETE FROM jobs WHERE ${own}`).run(sourceId);
+          db.prepare('DELETE FROM job_sources WHERE source_id = ? OR job_id NOT IN (SELECT id FROM jobs)').run(sourceId);
           db.prepare('DELETE FROM sources WHERE id = ?').run(sourceId);
           return sendJson(res, 200, { deleted: sourceId });
         }
@@ -765,6 +832,7 @@ export function createApp({ dbPath } = {}) {
 
       return sendJson(res, 404, { error: 'Route not found' });
     } catch (err) {
+      if (err.statusCode) return sendJson(res, err.statusCode, { error: err.message });
       console.error(`[HTTP Error] ${method} ${pathname}:`, err);
       return sendJson(res, 500, { error: err.message || 'Internal Server Error' });
     }

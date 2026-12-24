@@ -3,8 +3,8 @@ import path from 'node:path';
 import crypto from 'node:crypto';
 import { fileURLToPath } from 'node:url';
 import { DatabaseSync } from 'node:sqlite';
-import { scoreJobAgainstProfile } from './matcher.js';
-import { extractExperience, extractWorkMode, extractSalary } from './nlp.js';
+import { scoreJobAgainstProfile, defaultGraduationYear } from './matcher.js';
+import { extractExperience, extractWorkMode, extractSalary, extractFlags } from './nlp.js';
 import { canonicalizeApplyUrl } from './scrapers/normalize.js';
 
 const __dirname = path.dirname(fileURLToPath(import.meta.url));
@@ -16,7 +16,7 @@ const INDIA_COND_SQL = "(location_tier = 'india')";
 const ELIGIBLE_COND_SQL = "(location_tier IN ('bangalore', 'india', 'remote', 'unknown'))";
 const PRIORITY_ORDER_SQL = "CASE location_tier WHEN 'bangalore' THEN 1 WHEN 'remote' THEN 2 WHEN 'india' THEN 3 WHEN 'unknown' THEN 4 ELSE 5 END";
 // Bump whenever NLP/scoring logic changes so stored rows are re-derived on next startup.
-export const CLASSIFIER_VERSION = '2026-12-roles-v4';
+export const CLASSIFIER_VERSION = '2026-12-roles-v5';
 // Early-stage startup feeds: founders are often reachable directly and flexible on location/experience
 export const STARTUP_SOURCE_TYPES = ['yc', 'hackernews'];
 // Internshala is separated from the default main feed into its own dedicated view
@@ -245,6 +245,51 @@ export function initDb(dbPath = process.env.JOBBY_DB_PATH || DEFAULT_DB_PATH) {
   if (!jobCols.includes('contacts')) {
     db.exec("ALTER TABLE jobs ADD COLUMN contacts TEXT NOT NULL DEFAULT '[]'");
   }
+  // Application tracking: what to do next, when the interview is, which resume went out, and how often the
+  // same role has been re-posted (a sign it may not be a live opening)
+  for (const [col, ddl] of [
+    ['next_action_at', 'TEXT'],
+    ['next_action_note', "TEXT NOT NULL DEFAULT ''"],
+    ['interview_at', 'TEXT'],
+    ['resume_label', "TEXT NOT NULL DEFAULT ''"],
+    ['repost_count', 'INTEGER NOT NULL DEFAULT 0'],
+  ]) {
+    if (!jobCols.includes(col)) db.exec(`ALTER TABLE jobs ADD COLUMN ${col} ${ddl}`);
+  }
+  db.exec(`
+    CREATE TABLE IF NOT EXISTS job_events (
+      id INTEGER PRIMARY KEY AUTOINCREMENT,
+      job_id TEXT NOT NULL,
+      kind TEXT NOT NULL,
+      from_status TEXT DEFAULT '',
+      to_status TEXT DEFAULT '',
+      note TEXT DEFAULT '',
+      at TEXT NOT NULL
+    );
+    CREATE INDEX IF NOT EXISTS idx_job_events_job ON job_events(job_id, at);
+    CREATE INDEX IF NOT EXISTS idx_job_events_kind ON job_events(kind, at);
+    CREATE TABLE IF NOT EXISTS saved_searches (
+      id TEXT PRIMARY KEY,
+      name TEXT NOT NULL,
+      params TEXT NOT NULL DEFAULT '{}',
+      last_viewed_at TEXT NOT NULL,
+      created_at TEXT NOT NULL
+    );
+  `);
+  const profileCols = db.prepare('PRAGMA table_info(profile)').all().map((c) => c.name);
+  for (const [col, ddl] of [
+    ['graduation_year', 'INTEGER'],
+    ['cgpa', 'REAL'],
+    ['degree', "TEXT NOT NULL DEFAULT 'B.Tech'"],
+    ['contact', "TEXT NOT NULL DEFAULT '{}'"],
+    ['answers', "TEXT NOT NULL DEFAULT '[]'"],
+  ]) {
+    if (!profileCols.includes(col)) db.exec(`ALTER TABLE profile ADD COLUMN ${col} ${ddl}`);
+  }
+  // What each source is worth, measured after every scrape; decides how often it is polled (see scheduler)
+  const sourceCols = db.prepare('PRAGMA table_info(sources)').all().map((c) => c.name);
+  if (!sourceCols.includes('yield_early')) db.exec('ALTER TABLE sources ADD COLUMN yield_early INTEGER');
+  if (!sourceCols.includes('yield_reachable')) db.exec('ALTER TABLE sources ADD COLUMN yield_reachable INTEGER');
   // Each job stores its FTS rowid: jobs_fts.job_id is UNINDEXED, so matching on it scanned the whole index
   // (~1.5 s per call on a 35k-job DB) and froze the server during scrapes.
   if (!jobCols.includes('fts_rowid')) {
@@ -434,6 +479,46 @@ export function maybePruneDatabase(db, { days = 30, everyHours = 24 } = {}) {
   setSetting(db, 'last_pruned_at', new Date().toISOString());
   if (res.jobsDeleted > 0) console.log(`🧹 Pruned ${res.jobsDeleted} expired, untriaged jobs older than ${days} days`);
   return res;
+}
+
+/**
+ * One-time: apply the "worth storing" rule to postings saved before it existed. Only untouched rows go
+ * (status 'new', no notes); anything saved, applied to, dismissed or annotated stays.
+ */
+export function dropUnreachableOnce(db) {
+  if (getSetting(db, 'lean_store_v1')) return 0;
+  const junk = `status = 'new' AND user_notes = '' AND source_type NOT IN ('manual', 'custom', 'yc', 'hackernews')
+    AND source_type NOT LIKE '%\\_ext' ESCAPE '\\' AND source_type NOT LIKE '%\\_email' ESCAPE '\\'
+    AND (
+      (location_tier IN ('abroad', 'remote_restricted')
+        AND (seniority NOT IN ('intern', 'junior') OR ${ROLE_CATEGORY_SQL} IN ('non_tech', 'other')))
+      OR (location_tier NOT IN ('abroad', 'remote_restricted')
+        AND seniority NOT IN ('intern', 'junior', 'unknown') AND ${ROLE_CATEGORY_SQL} IN ('non_tech', 'other'))
+    )`;
+  const n = db.prepare(`SELECT COUNT(*) AS c FROM jobs WHERE ${junk}`).get().c;
+  if (n > 0) {
+    if (n > 1000) console.log(`🧹 Removing ${n} postings you can't apply to (experienced roles outside India)...`);
+    const bulk = n > 2000; // re-indexing what's left is far cheaper than un-indexing tens of thousands of rows
+    db.exec('BEGIN IMMEDIATE');
+    try {
+      if (!bulk) deleteJobsFtsWhere(db, junk);
+      db.exec(`DELETE FROM job_sources WHERE job_id IN (SELECT id FROM jobs WHERE ${junk})`);
+      db.exec(`DELETE FROM jobs WHERE ${junk}`);
+      setSetting(db, 'lean_store_v1', new Date().toISOString());
+      db.exec('COMMIT');
+    } catch (err) {
+      db.exec('ROLLBACK');
+      throw err;
+    }
+    if (bulk) {
+      rebuildFtsIndex(db);
+      db.exec('PRAGMA auto_vacuum = INCREMENTAL;');
+      db.exec('VACUUM;');
+      db.exec('PRAGMA wal_checkpoint(TRUNCATE);');
+    }
+  }
+  setSetting(db, 'lean_store_v1', new Date().toISOString());
+  return n;
 }
 
 /** One-time full VACUUM that also switches the file to incremental auto-vacuum (needs a VACUUM to take effect). */
@@ -729,9 +814,32 @@ export function getProfile(db) {
     preferred_locations: safeJsonParse(row.preferred_locations, []),
     min_salary: Number(row.min_salary ?? 0),
     require_visa: Boolean(row.require_visa),
+    graduation_year: row.graduation_year ? Number(row.graduation_year) : defaultGraduationYear(),
+    cgpa: row.cgpa === null || row.cgpa === undefined ? null : Number(row.cgpa),
+    degree: row.degree || 'B.Tech',
+    contact: safeJsonParse(row.contact, {}),
+    answers: safeJsonParse(row.answers, []),
     weights: safeJsonParse(row.weights, { title: 30, skills: 35, location: 15, salary: 10, experience: 10 }),
     updated_at: row.updated_at,
   };
+}
+
+const CONTACT_KEYS = ['first_name', 'last_name', 'email', 'phone', 'city', 'college', 'branch', 'linkedin', 'github', 'portfolio', 'resume_link', 'notice'];
+
+function cleanContact(input) {
+  const out = {};
+  for (const k of CONTACT_KEYS) {
+    const v = String(input[k] ?? '').trim().slice(0, 300);
+    if (v) out[k] = v;
+  }
+  return out;
+}
+
+function cleanAnswers(list) {
+  return list
+    .map((a) => ({ q: String(a?.q || '').trim().slice(0, 300), a: String(a?.a || '').trim().slice(0, 5000) }))
+    .filter((a) => a.q || a.a)
+    .slice(0, 40);
 }
 
 export function updateProfile(db, input) {
@@ -753,6 +861,11 @@ export function updateProfile(db, input) {
     min_salary: input.min_salary !== undefined ? Number(input.min_salary) : current.min_salary,
     require_visa: input.require_visa !== undefined ? (input.require_visa ? 1 : 0) : current.require_visa ? 1 : 0,
     weights: input.weights && typeof input.weights === 'object' ? input.weights : current.weights,
+    graduation_year: /^20[2-3]\d$/.test(String(input.graduation_year ?? '')) ? Number(input.graduation_year) : current.graduation_year,
+    cgpa: input.cgpa === undefined ? current.cgpa : input.cgpa === null || input.cgpa === '' ? null : Math.min(10, Math.max(0, Number(input.cgpa) || 0)),
+    degree: input.degree ? String(input.degree).slice(0, 40) : current.degree,
+    contact: input.contact && typeof input.contact === 'object' ? cleanContact(input.contact) : current.contact,
+    answers: Array.isArray(input.answers) ? cleanAnswers(input.answers) : current.answers,
     updated_at: new Date().toISOString(),
   };
 
@@ -761,7 +874,8 @@ export function updateProfile(db, input) {
       name = ?, headline = ?, resume_text = ?, target_titles = ?, primary_skills = ?,
       secondary_skills = ?, excluded_skills = ?, excluded_companies = ?, target_companies = ?,
       experience_years = ?, preferred_seniority = ?, work_modes = ?, preferred_locations = ?,
-      min_salary = ?, require_visa = ?, weights = ?, updated_at = ?
+      min_salary = ?, require_visa = ?, weights = ?, graduation_year = ?, cgpa = ?, degree = ?,
+      contact = ?, answers = ?, updated_at = ?
     WHERE id = 1
   `).run(
     merged.name,
@@ -780,10 +894,18 @@ export function updateProfile(db, input) {
     merged.min_salary,
     merged.require_visa,
     JSON.stringify(merged.weights),
+    merged.graduation_year,
+    merged.cgpa,
+    merged.degree,
+    JSON.stringify(merged.contact),
+    JSON.stringify(merged.answers),
     merged.updated_at
   );
 
-  recalculateAllJobScores(db);
+  // Contact details and saved answers don't affect matching; skip re-scoring thousands of jobs for those
+  const scoringKeys = Object.keys(merged).filter((k) => !['name', 'contact', 'answers', 'updated_at', 'require_visa', 'headline', 'resume_text'].includes(k));
+  const changed = scoringKeys.some((k) => JSON.stringify(merged[k]) !== JSON.stringify(current[k])) || Boolean(merged.require_visa) !== current.require_visa;
+  if (changed) recalculateAllJobScores(db);
   return getProfile(db);
 }
 
@@ -860,7 +982,7 @@ export function syncFresherProfileAndReclassify(db) {
     .all();
 
   const updateStmt = db.prepare(
-    'UPDATE jobs SET seniority = ?, experience_min = ?, experience_max = ?, work_mode = ?, location = ?, salary_min = ?, salary_max = ?, salary_currency = ?, salary_period = ?, salary_raw = ?, is_salary_estimated = ?, match_score = ?, match_breakdown = ? WHERE id = ?'
+    'UPDATE jobs SET seniority = ?, experience_min = ?, experience_max = ?, work_mode = ?, location = ?, salary_min = ?, salary_max = ?, salary_currency = ?, salary_period = ?, salary_raw = ?, is_salary_estimated = ?, match_score = ?, match_breakdown = ?, green_flags = ?, red_flags = ? WHERE id = ?'
   );
 
   const fts = ftsWriter(db);
@@ -875,7 +997,9 @@ export function syncFresherProfileAndReclassify(db) {
         (row.location || '').length > 85
           ? `${row.location.split(/\.\s+|\n/)[0].slice(0, 82).trim()}`
           : row.location;
-      const workMode = extractWorkMode(row.description_text || '', cleanLoc || '', row.title || '');
+      // The board's own remote/hybrid field isn't in the text, so keep what was stored when the text is silent
+      const derivedMode = extractWorkMode(row.description_text || '', cleanLoc || '', row.title || '');
+      const workMode = derivedMode === 'unknown' ? row.work_mode || 'unknown' : derivedMode;
 
       let sal;
       if (row.salary_min && !row.is_salary_estimated) {
@@ -912,6 +1036,10 @@ export function syncFresherProfileAndReclassify(db) {
         visa_sponsorship: Boolean(row.visa_sponsorship),
       };
       const scored = scoreJobAgainstProfile(jobObj, profile);
+      const flags = extractFlags(
+        { sourceType: row.source_type, title: row.title, salaryMin: sal.min, isSalaryEstimated: sal.estimated, workMode, visaSponsorship: Boolean(row.visa_sponsorship), experienceMin: exp.min },
+        row.description_text || ''
+      );
       // location is indexed: re-index if the cleanup below changes it
       const oldIndexed = (cleanLoc || '') !== (row.location || '') ? fts.read(row.id) : null;
       updateStmt.run(
@@ -928,6 +1056,8 @@ export function syncFresherProfileAndReclassify(db) {
         sal.estimated ? 1 : 0,
         scored.score,
         JSON.stringify(scored.breakdown),
+        JSON.stringify(flags.greenFlags),
+        JSON.stringify(flags.redFlags),
         row.id
       );
       if (oldIndexed) fts.replace(oldIndexed);
@@ -938,6 +1068,22 @@ export function syncFresherProfileAndReclassify(db) {
     throw err;
   }
   return rows.length;
+}
+
+/**
+ * How likely the opening is still real. Old postings and ones that keep being re-listed are the two signals
+ * job-seekers' studies of "ghost jobs" agree on; a listing its own career site still shows gets the benefit
+ * of the doubt for longer.
+ */
+export function jobLiveness(row) {
+  const reasons = [];
+  const at = Date.parse(row.posted_at || row.first_seen_at || '');
+  const age = Number.isFinite(at) ? Math.floor((Date.now() - at) / 864e5) : null;
+  const direct = TIER1_SOURCE_TYPES.has(row.source_type);
+  if (age !== null && age > (direct ? 60 : 30)) reasons.push(`Posted ${age} days ago`);
+  if (Number(row.repost_count) > 0) reasons.push(`Re-posted ${row.repost_count === 1 ? 'once' : `${row.repost_count} times`}`);
+  const level = reasons.length === 0 ? 'ok' : reasons.length > 1 || (age !== null && age > (direct ? 120 : 60)) ? 'doubtful' : 'aging';
+  return { level, reasons };
 }
 
 export function hydrateJobRow(row, includeDescription = false) {
@@ -983,6 +1129,12 @@ export function hydrateJobRow(row, includeDescription = false) {
     also_on: Array.isArray(row.also_on) ? row.also_on : [],
     contacts: safeJsonParse(row.contacts, []),
     deadline_at: row.deadline_at || null,
+    next_action_at: row.next_action_at || null,
+    next_action_note: row.next_action_note || '',
+    interview_at: row.interview_at || null,
+    resume_label: row.resume_label || '',
+    repost_count: Number(row.repost_count || 0),
+    liveness: jobLiveness(row),
     is_direct_ats: TIER1_SOURCE_TYPES.has(row.source_type),
   };
   if (includeDescription) {
@@ -1008,6 +1160,7 @@ const FULL_SNAPSHOT_ATS = new Set([
 ]);
 
 export const TIER1_SOURCE_TYPES = new Set([
+  'eightfold',
   'keka',
   'zohorecruit',
   'freshteam',
@@ -1030,6 +1183,7 @@ export const TIER1_SOURCE_TYPES = new Set([
 ]);
 
 const TIER2_SOURCE_TYPES = new Set([
+  'offcampus',
   'simplify',
   'hackernews',
   'yc',
@@ -1076,6 +1230,8 @@ const SOURCE_LABEL_MAP = {
   wwr: 'WeWorkRemotely',
   hackernews: 'HN Hiring',
   yc: 'YC Jobs',
+  offcampus: 'Off-campus drives',
+  manual: 'Added by you',
 };
 
 function resolveSourceTier(db, sourceId, sourceType) {
@@ -1146,7 +1302,23 @@ function attachAlsoOn(db, jobsList) {
   return jobsList;
 }
 
-export function upsertJobsBatch(db, normalizedJobs, sourceId) {
+// Things you added yourself, and the startup lane where founders are flexible about location, are always kept
+const ALWAYS_KEEP_RX = /(_ext|_email)$|^(manual|custom|yc|hackernews)$/;
+
+/**
+ * Whether a scraped posting is worth keeping. Nine in ten postings on big boards are experienced roles abroad
+ * that an India-based fresher can't take; storing them made the database ~10x bigger and every query slower.
+ * Kept: every tech role reachable from India, plus intern/new-grad tech roles abroad (the "Abroad" filter).
+ */
+export function isWorthStoring(job, breakdown) {
+  if (ALWAYS_KEEP_RX.test(job.source_type || '')) return true;
+  const early = job.seniority === 'intern' || job.seniority === 'junior';
+  const tech = breakdown.roleCategory !== 'non_tech' && breakdown.roleCategory !== 'other';
+  if (breakdown.locationTier === 'abroad' || breakdown.locationTier === 'remote_restricted') return early && tech;
+  return tech || early || job.seniority === 'unknown';
+}
+
+export function upsertJobsBatch(db, normalizedJobs, sourceId, { fullSnapshot = false } = {}) {
   const now = new Date().toISOString();
   const profile = getProfile(db);
   let newCount = 0;
@@ -1159,10 +1331,10 @@ export function upsertJobsBatch(db, normalizedJobs, sourceId) {
   );
 
   const findExistingByHash = db.prepare(
-    'SELECT id, source_id, source_type, apply_url, last_seen_at, status, user_notes, applied_at, first_seen_at, title, location, work_mode, seniority, salary_min, salary_max, match_score, contacts, LENGTH(description_text) AS desc_len FROM jobs WHERE dedupe_hash = ? OR id = ?'
+    'SELECT id, external_id, source_id, source_type, apply_url, last_seen_at, status, user_notes, applied_at, first_seen_at, title, location, work_mode, seniority, salary_min, salary_max, match_score, contacts, LENGTH(description_text) AS desc_len FROM jobs WHERE dedupe_hash = ? OR id = ?'
   );
   const findExistingByCanonical = db.prepare(
-    "SELECT id, source_id, source_type, apply_url, last_seen_at, status, user_notes, applied_at, first_seen_at, title, location, work_mode, seniority, salary_min, salary_max, match_score, contacts, LENGTH(description_text) AS desc_len FROM jobs WHERE canonical_url = ? AND canonical_url != '' LIMIT 1"
+    "SELECT id, external_id, source_id, source_type, apply_url, last_seen_at, status, user_notes, applied_at, first_seen_at, title, location, work_mode, seniority, salary_min, salary_max, match_score, contacts, LENGTH(description_text) AS desc_len FROM jobs WHERE canonical_url = ? AND canonical_url != '' LIMIT 1"
   );
   const insertJob = db.prepare(`
     INSERT INTO jobs (
@@ -1196,7 +1368,10 @@ export function upsertJobsBatch(db, normalizedJobs, sourceId) {
       apply_url = excluded.apply_url,
       seen_at = excluded.seen_at
   `);
+  const markRepost = db.prepare('UPDATE jobs SET repost_count = repost_count + 1, external_id = ? WHERE id = ?');
   const fts = ftsWriter(db);
+  const batchIds = new Set(normalizedJobs.map((j) => String(j.external_id)));
+  let skippedCount = 0;
 
   db.exec('BEGIN IMMEDIATE');
   try {
@@ -1206,6 +1381,10 @@ export function upsertJobsBatch(db, normalizedJobs, sourceId) {
       const existing =
         findExistingByHash.get(j.dedupe_hash, j.id) ||
         (canonicalUrl ? findExistingByCanonical.get(canonicalUrl) : null);
+      if (!isWorthStoring(j, scored.breakdown) && (!existing || existing.status === 'new')) {
+        skippedCount++;
+        continue; // not marked as seen, so a stored copy that stopped qualifying ages out too
+      }
       seenJobIds.add(existing ? existing.id : j.id);
       const skillsJson = JSON.stringify(j.skills || []);
       const contactsJson = JSON.stringify(Array.isArray(j.contacts) ? j.contacts : []);
@@ -1243,7 +1422,7 @@ export function upsertJobsBatch(db, normalizedJobs, sourceId) {
           j.visa_sponsorship ? 1 : 0,
           j.apply_url,
           j.company_url || '',
-          j.posted_at || now,
+          j.posted_at || null,
           now,
           now,
           scored.score,
@@ -1267,6 +1446,18 @@ export function upsertJobsBatch(db, normalizedJobs, sourceId) {
         }
         upsertJobSource.run(existing.id, j.source_id, j.source_type, j.apply_url || '', now);
 
+        // Same company, title and city under a new posting id, while the old id is gone from the board
+        if (
+          TIER1_SOURCE_TYPES.has(j.source_type) &&
+          existing.source_id === j.source_id &&
+          existing.external_id &&
+          String(existing.external_id) !== String(j.external_id) &&
+          !batchIds.has(String(existing.external_id)) &&
+          Date.now() - Date.parse(existing.first_seen_at) > 7 * 864e5
+        ) {
+          markRepost.run(String(j.external_id), existing.id);
+        }
+
         const existingTier = resolveSourceTier(db, existing.source_id, existing.source_type);
         const incomingTier = resolveSourceTier(db, j.source_id || sourceId, j.source_type);
         if (incomingTier <= existingTier) {
@@ -1282,7 +1473,9 @@ export function upsertJobsBatch(db, normalizedJobs, sourceId) {
             Number(existing.match_score ?? 0) === scored.score &&
             (existing.contacts || '[]') === contactsJson &&
             Number(existing.desc_len ?? 0) === (j.description_text || '').length;
-          if (isUnchanged) {
+          // A run that didn't open the job page must not wipe the description an earlier run stored
+          const wouldLoseText = !j.description_text && Number(existing.desc_len ?? 0) > 0 && existing.title === j.title;
+          if (isUnchanged || wouldLoseText) {
             touchExistingJob.run(now, existing.id);
           } else {
             const oldIndexed = fts.read(existing.id);
@@ -1337,7 +1530,7 @@ export function upsertJobsBatch(db, normalizedJobs, sourceId) {
       // a board that now lists nothing still means its old postings went unseen. Sources that stop being
       // scraped entirely are covered by the daily sweep in maybePruneDatabase.
       expireStaleJobs(db, 14, sourceId);
-      if (srcMeta?.tier === 1 && FULL_SNAPSHOT_ATS.has(srcMeta.type) && normalizedJobs.length >= 3) {
+      if ((fullSnapshot && normalizedJobs.length > 0) || (srcMeta?.tier === 1 && FULL_SNAPSHOT_ATS.has(srcMeta.type) && normalizedJobs.length >= 3)) {
         const activeRows = db
           .prepare("SELECT id FROM jobs WHERE source_id = ? AND is_active = 1 AND status = 'new'")
           .all(sourceId);
@@ -1349,7 +1542,21 @@ export function upsertJobsBatch(db, normalizedJobs, sourceId) {
         }
       }
       const cnt = db.prepare('SELECT COUNT(*) AS c FROM jobs WHERE source_id = ? AND is_active = 1').get(sourceId);
-      db.prepare('UPDATE sources SET total_active_jobs = ? WHERE id = ?').run(cnt?.c ?? 0, sourceId);
+      const worth = db
+        .prepare(`
+          SELECT COUNT(*) AS reachable, SUM(CASE WHEN j.seniority IN ('intern', 'junior') THEN 1 ELSE 0 END) AS early
+          FROM jobs j
+          WHERE j.is_active = 1 AND (j.source_id = ? OR j.id IN (SELECT job_id FROM job_sources WHERE source_id = ?))
+            AND j.location_tier IN ('bangalore', 'india', 'remote')
+            AND ${aliasJobsSql(ROLE_CATEGORY_SQL)} NOT IN ('non_tech', 'other')
+        `)
+        .get(sourceId, sourceId);
+      db.prepare('UPDATE sources SET total_active_jobs = ?, yield_early = ?, yield_reachable = ? WHERE id = ?').run(
+        cnt?.c ?? 0,
+        Number(worth?.early ?? 0),
+        Number(worth?.reachable ?? 0),
+        sourceId
+      );
     }
 
     db.exec('COMMIT');
@@ -1358,7 +1565,7 @@ export function upsertJobsBatch(db, normalizedJobs, sourceId) {
     throw err;
   }
 
-  return { newCount, updatedCount, newIds };
+  return { newCount, updatedCount, newIds, skippedCount };
 }
 
 /**
@@ -1417,6 +1624,8 @@ export function queryJobs(db, params = {}) {
     status = '',
     maxAgeDays = 0,
     firstSeenHours = 0,
+    firstSeenAfter = '',
+    hideRisky = false,
     visaOnly = false,
     hasSalaryOnly = false,
     directOnly = false,
@@ -1629,6 +1838,15 @@ export function queryJobs(db, params = {}) {
     args.push(cutoff);
   }
 
+  if (firstSeenAfter && Number.isFinite(Date.parse(firstSeenAfter))) {
+    where.push('j.first_seen_at > ?');
+    args.push(new Date(firstSeenAfter).toISOString());
+  }
+
+  if (hideRisky) {
+    where.push("j.red_flags NOT LIKE '%Asks for money%' AND j.red_flags NOT LIKE '%WhatsApp%' AND j.red_flags NOT LIKE '%Unpaid%'");
+  }
+
   if (visaOnly) {
     where.push('j.visa_sponsorship = 1');
   }
@@ -1642,17 +1860,20 @@ export function queryJobs(db, params = {}) {
 
   const whereSql = where.length ? `WHERE ${where.join(' AND ')}` : '';
 
-  const priorityOrderCase = aliasJobsSql(PRIORITY_ORDER_SQL);
-
-  // Old postings are often already filled: they stay visible but rank below comparable recent ones
+  // One blended rank: how well it fits, nudged by city, how fresh it is and warning signs. Sorting by city first
+  // used to put a 40% Bengaluru match above a 95% one in Hyderabad.
   const ageDaysSql = "(julianday('now') - julianday(COALESCE(j.posted_at, j.first_seen_at)))";
-  const agePenalty = `CASE WHEN ${ageDaysSql} > 60 THEN 25 WHEN ${ageDaysSql} > 30 THEN 15 WHEN ${ageDaysSql} > 20 THEN 8 ELSE 0 END`;
+  const rankSql = `(j.match_score
+    + CASE j.location_tier WHEN 'bangalore' THEN 6 WHEN 'remote' THEN 3 WHEN 'india' THEN 0 WHEN 'unknown' THEN -6 ELSE -40 END
+    + CASE WHEN ${ageDaysSql} <= 3 THEN 6 WHEN ${ageDaysSql} <= 7 THEN 3 WHEN ${ageDaysSql} > 60 THEN -25 WHEN ${ageDaysSql} > 30 THEN -15 WHEN ${ageDaysSql} > 20 THEN -8 ELSE 0 END
+    - CASE WHEN j.repost_count > 0 THEN 4 ELSE 0 END
+    - CASE WHEN j.red_flags = '[]' THEN 0 WHEN j.red_flags LIKE '%Asks for money%' THEN 40 WHEN j.red_flags LIKE '%WhatsApp%' THEN 15 WHEN j.red_flags LIKE '%Unpaid%' THEN 15 WHEN j.red_flags LIKE '%bond%' THEN 8 ELSE 0 END)`;
 
   const orderMap = {
     deadline: 'j.deadline_at IS NULL, j.deadline_at ASC, j.match_score DESC',
-    match: `${priorityOrderCase} ASC, (j.match_score - ${agePenalty}) DESC, COALESCE(j.posted_at, j.first_seen_at) DESC`,
+    match: `${rankSql} DESC, COALESCE(j.posted_at, j.first_seen_at) DESC`,
     score: 'j.match_score DESC, COALESCE(j.posted_at, j.first_seen_at) DESC',
-    newest: `${priorityOrderCase} ASC, COALESCE(j.posted_at, j.first_seen_at) DESC, j.match_score DESC`,
+    newest: 'COALESCE(j.posted_at, j.first_seen_at) DESC, j.match_score DESC',
     first_seen: 'j.first_seen_at DESC, j.match_score DESC',
     salary: 'COALESCE(j.salary_max, j.salary_min, 0) DESC, j.match_score DESC',
     company: 'j.company ASC, j.match_score DESC',
@@ -1685,7 +1906,8 @@ export function queryJobs(db, params = {}) {
              j.salary_period, j.salary_raw, j.is_salary_estimated, substr(j.description_text, 1, 240) AS description_text, j.skills,
              j.green_flags, j.red_flags, j.visa_sponsorship, j.apply_url, j.canonical_url, j.company_url,
              j.posted_at, j.first_seen_at, j.last_seen_at, j.is_active, j.match_score,
-             j.match_breakdown, j.status, j.user_notes, j.applied_at, j.contacts, j.deadline_at
+             j.match_breakdown, j.status, j.user_notes, j.applied_at, j.contacts, j.deadline_at,
+             j.next_action_at, j.next_action_note, j.interview_at, j.resume_label, j.repost_count
       FROM jobs j
       WHERE j.id IN (${ph})
     `;
@@ -1724,7 +1946,8 @@ export function queryJobs(db, params = {}) {
         SUM(CASE WHEN seniority IN ('intern', 'junior') ${mainGuard} AND first_seen_at >= ? AND status != 'dismissed' THEN 1 ELSE 0 END) AS new24h,
         SUM(CASE WHEN seniority IN ('intern', 'junior') ${techGuard} AND source_type IN (${tier1SqlList}) AND status != 'dismissed' THEN 1 ELSE 0 END) AS directAtsCount,
         SUM(CASE WHEN seniority IN ('intern', 'junior') ${mainGuard} AND status = 'new' AND deadline_at >= ? AND deadline_at < ? THEN 1 ELSE 0 END) AS closingSoonCount,
-        SUM(CASE WHEN seniority IN ('intern', 'junior') ${techGuard} AND source_type IN (${internshalaSqlList}) AND status != 'dismissed' THEN 1 ELSE 0 END) AS internshalaCount,
+        SUM(CASE WHEN seniority IN ('intern', 'junior') ${techGuard} AND source_type IN (${internshalaSqlList}) AND status IN ('new', 'saved') THEN 1 ELSE 0 END) AS internshalaCount,
+        SUM(CASE WHEN seniority IN ('intern', 'junior') ${techGuard} AND source_type NOT IN (${internshalaSqlList}) AND status IN ('new', 'saved') THEN 1 ELSE 0 END) AS feedCount,
         SUM(CASE WHEN source_type IN (${startupSqlList}) AND seniority IN ('intern', 'junior', 'unknown') AND (experience_min IS NULL OR experience_min < 3) AND ${ROLE_CATEGORY_SQL} NOT IN ('non_tech', 'other') AND status = 'new' THEN 1 ELSE 0 END) AS startupsCount,
         SUM(CASE WHEN status IN ('saved', 'applied', 'screen', 'interview', 'offer') THEN 1 ELSE 0 END) AS trackedCount
       FROM jobs
@@ -1769,6 +1992,7 @@ export function queryJobs(db, params = {}) {
       directAtsCount: Number(stats?.directAtsCount ?? 0),
       closingSoonCount: Number(stats?.closingSoonCount ?? 0),
       internshalaCount: Number(stats?.internshalaCount ?? 0),
+      feedCount: Number(stats?.feedCount ?? 0),
       startupsCount: Number(stats?.startupsCount ?? 0),
       trackedCount: Number(stats?.trackedCount ?? 0),
       totalSources: Number(sourceStats?.totalSources ?? 0),
@@ -1800,27 +2024,6 @@ export function getJobById(db, id) {
   const job = hydrateJobRow(row, true);
   if (job) attachAlsoOn(db, [job]);
   return job;
-}
-
-export function updateJobStatus(db, id, { status, user_notes }) {
-  const existing = db.prepare('SELECT id, status, applied_at FROM jobs WHERE id = ?').get(id);
-  if (!existing) return null;
-
-  const newStatus = status ?? existing.status;
-  let appliedAt = existing.applied_at;
-  if (newStatus === 'applied' && !appliedAt) {
-    appliedAt = new Date().toISOString();
-  }
-
-  db.prepare(`
-    UPDATE jobs SET
-      status = COALESCE(?, status),
-      user_notes = COALESCE(?, user_notes),
-      applied_at = ?
-    WHERE id = ?
-  `).run(status ?? null, user_notes ?? null, appliedAt, id);
-
-  return getJobById(db, id);
 }
 
 /** Most common skills across the roles that actually show up in the default feed (excluding Internshala noise). */

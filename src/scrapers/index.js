@@ -1,19 +1,17 @@
-// Master Scraper Registry, Concurrency Pool, and Seeded 95+ Multi-Tier Sources
+// Master Scraper Registry, Concurrency Pool, and the seeded source list
 
 import {
   scrapeGreenhouse,
   scrapeAshby,
   scrapeLever,
-  scrapeSmartRecruiters,
   scrapeWorkable,
   scrapeRecruitee,
   scrapeRippling,
   scrapePinpoint,
-  scrapeWorkday,
-  scrapeOracleHcm,
   scrapePersonio,
   scrapeTeamtailor,
 } from './ats.js';
+import { scrapeWorkday, scrapeOracleHcm, scrapeSmartRecruiters, scrapeEightfold } from './india-first.js';
 import {
   scrapeRemotive,
   scrapeArbeitnow,
@@ -35,10 +33,24 @@ import { scrapeCustomUrl } from './fingerprinter.js';
 import { scrapeYCJobs } from './startups.js';
 import { scrapeCutshort } from './india.js';
 import { scrapeUnstop } from './unstop.js';
+import { scrapeOffcampus } from './offcampus.js';
 import { scrapeEmailAlerts } from '../mail-sync.js';
 import { scrapeKeka, scrapeZohoRecruit, scrapeFreshteam } from './indian-ats.js';
 import { resolveOffsiteAtsUrls, scanJobsForAtsCandidates } from './autodiscover.js';
 import { upsertJobsBatch, recordSourceHealth, deleteJobsFtsWhere } from '../db.js';
+
+const ID_PREFIX = { greenhouse: 'gh', smartrecruiters: 'sr', workable: 'workable', ashby: 'ashby', lever: 'lever' };
+const idOf = (s) => String(s).toLowerCase().replace(/[^a-z0-9]+/g, '-').replace(/^-|-$/g, '');
+const board = (type, slug, companyName) => ({ id: `${ID_PREFIX[type]}-${idOf(slug)}`, name: companyName, type, tier: 1, config: { slug, companyName } });
+const wd = (tenant, wdNum, site, companyName) => ({
+  id: `wd-${idOf(tenant)}`, name: companyName, type: 'workday', tier: 1, config: { tenant, wdNum, site, companyName, timeoutMs: 35000, weight: 2, pollIntervalMinutes: 90 },
+});
+const oracle = (id, host, site, companyName) => ({
+  id: `oracle-${id}`, name: companyName, type: 'oracle_hcm', tier: 1, config: { host, site, companyName, timeoutMs: 30000, weight: 2, pollIntervalMinutes: 90 },
+});
+const eightfold = (id, host, domain, companyName) => ({
+  id: `8f-${id}`, name: companyName, type: 'eightfold', tier: 1, config: { host, domain, companyName, timeoutMs: 25000, weight: 2, pollIntervalMinutes: 180 },
+});
 
 export const DEFAULT_SOURCES = [
   // Tier 2: Dedicated Early-Career & Intern/New-Grad Repositories + Startup Feeds
@@ -82,7 +94,6 @@ export const DEFAULT_SOURCES = [
   { id: 'zoho-dhan-ai', name: 'Dhan AI', type: 'zohorecruit', tier: 1, config: { host: 'dhan.zohorecruit.com', companyName: 'Dhan AI', pollIntervalMinutes: 120 } },
   { id: 'freshteam-zetwerk', name: 'Zetwerk', type: 'freshteam', tier: 1, config: { slug: 'zetwerk', companyName: 'Zetwerk', pollIntervalMinutes: 120 } },
   { id: 'freshteam-bharatpe', name: 'BharatPe', type: 'freshteam', tier: 1, config: { slug: 'bharatpe', companyName: 'BharatPe', pollIntervalMinutes: 120 } },
-  { id: 'freshteam-haptik', name: 'Haptik', type: 'freshteam', tier: 1, config: { slug: 'haptik', companyName: 'Haptik', pollIntervalMinutes: 120 } },
   { id: 'freshteam-spotdraft', name: 'SpotDraft', type: 'freshteam', tier: 1, config: { slug: 'spotdraft', companyName: 'SpotDraft', pollIntervalMinutes: 120 } },
   { id: 'freshteam-housing', name: 'Housing.com', type: 'freshteam', tier: 1, config: { slug: 'housing', companyName: 'Housing.com', pollIntervalMinutes: 120 } },
 
@@ -128,7 +139,6 @@ export const DEFAULT_SOURCES = [
   { id: 'gh-highradius', name: 'HighRadius', type: 'greenhouse', tier: 1, config: { slug: 'highradius', companyName: 'HighRadius' } },
   { id: 'gh-zenoti', name: 'Zenoti', type: 'greenhouse', tier: 1, config: { slug: 'zenoti', companyName: 'Zenoti' } },
   { id: 'gh-observeai', name: 'Observe.AI', type: 'greenhouse', tier: 1, config: { slug: 'observeai', companyName: 'Observe.AI' } },
-  { id: 'gh-coursera', name: 'Coursera', type: 'greenhouse', tier: 1, config: { slug: 'coursera', companyName: 'Coursera' } },
   { id: 'gh-togetherai', name: 'Together AI', type: 'greenhouse', tier: 1, config: { slug: 'togetherai', companyName: 'Together AI' } },
   { id: 'gh-tenstorrent', name: 'Tenstorrent', type: 'greenhouse', tier: 1, config: { slug: 'tenstorrent', companyName: 'Tenstorrent' } },
   { id: 'gh-newrelic', name: 'New Relic', type: 'greenhouse', tier: 1, config: { slug: 'newrelic', companyName: 'New Relic' } },
@@ -219,7 +229,6 @@ export const DEFAULT_SOURCES = [
   { id: 'oracle-jpmc', name: 'JPMorgan Chase', type: 'oracle_hcm', tier: 1, config: { host: 'jpmc.fa.oraclecloud.com', site: 'CX_1001', companyName: 'JPMorgan Chase', timeoutMs: 30000, weight: 3, pollIntervalMinutes: 45 } },
   { id: 'oracle-dell', name: 'Dell Technologies', type: 'oracle_hcm', tier: 1, config: { host: 'enterpriseplatform.dell.com', site: 'careers', companyName: 'Dell Technologies', timeoutMs: 30000, weight: 2, pollIntervalMinutes: 45 } },
   { id: 'oracle-corp', name: 'Oracle', type: 'oracle_hcm', tier: 1, config: { host: 'eeho.fa.us2.oraclecloud.com', site: 'CX_45001', companyName: 'Oracle', timeoutMs: 30000, weight: 3, pollIntervalMinutes: 45 } },
-  { id: 'sr-bosch-india', name: 'Bosch India', type: 'smartrecruiters', tier: 1, config: { slug: 'BoschGroup', query: 'Bengaluru', companyName: 'Bosch', timeoutMs: 25000, weight: 2, pollIntervalMinutes: 45 } },
 
   { id: 'bigtech-amazon', name: 'Amazon Jobs (India & Interns)', type: 'amazon', tier: 1, config: { companyName: 'Amazon', timeoutMs: 30000, weight: 3, pollIntervalMinutes: 45 } },
   { id: 'bigtech-google', name: 'Google Careers (India)', type: 'google', tier: 1, config: { companyName: 'Google', timeoutMs: 30000, weight: 3, pollIntervalMinutes: 45 } },
@@ -228,6 +237,154 @@ export const DEFAULT_SOURCES = [
   { id: 'india-cutshort', name: 'Cutshort (India Startups)', type: 'cutshort', tier: 2, config: { category: 'India Tech', timeoutMs: 60000, weight: 2, pollIntervalMinutes: 120, maxPages: 40 } },
   { id: 'india-unstop', name: 'Unstop (Campus & Fresher)', type: 'unstop', tier: 2, config: { category: 'India Freshers', timeoutMs: 60000, weight: 2, pollIntervalMinutes: 180, maxPages: 2 } },
   { id: 'agg-linkedin-guest', name: 'LinkedIn Guest (Fresher BLR/India/Remote)', type: 'linkedin_guest', tier: 3, config: { category: 'Global & India', timeoutMs: 90000, weight: 3, pollIntervalMinutes: 360 } },
+  // Added Dec 2026: multinationals with engineering centres in India. Only their India openings are requested.
+  wd('citi', 5, '2', 'Citi'),
+  wd('hitachi', 1, 'hitachi', 'Hitachi'),
+  wd('db', 3, 'DBWebsite', 'Deutsche Bank'),
+  wd('ag', 3, 'Airbus', 'Airbus'),
+  wd('statestreet', 1, 'Global', 'State Street'),
+  wd('cadence', 1, 'External_Careers', 'Cadence'),
+  wd('aptiv', 5, 'APTIV_CAREERS', 'Aptiv'),
+  wd('lseg', 3, 'Careers', 'LSEG'),
+  wd('dxctechnology', 1, 'DXCJobs', 'DXC Technology'),
+  wd('amat', 1, 'External', 'Applied Materials'),
+  wd('abb', 3, 'External_Career_Page', 'ABB'),
+  wd('visa', 5, 'Visa', 'Visa'),
+  wd('ebay', 5, 'apply', 'eBay'),
+  wd('cat', 5, 'CaterpillarCareers', 'Caterpillar'),
+  wd('ntrs', 1, 'northerntrust', 'Northern Trust'),
+  wd('globalfoundries', 1, 'External', 'GlobalFoundries'),
+  wd('unisys', 5, 'External', 'Unisys'),
+  wd('jda', 5, 'JDA_Careers', 'Blue Yonder'),
+  wd('medtronic', 1, 'MedtronicCareers', 'Medtronic'),
+  wd('kla', 1, 'Search', 'KLA'),
+  wd('guidewire', 5, 'external', 'Guidewire'),
+  wd('cba', 3, 'CommBank_Careers', 'CommBank'),
+  wd('spgi', 5, 'SPGI_Careers', 'S&P Global'),
+  wd('analogdevices', 1, 'External', 'Analog Devices'),
+  wd('wf', 1, 'WellsFargoJobs', 'Wells Fargo'),
+  wd('philips', 3, 'jobs-and-careers', 'Philips'),
+  wd('marvell', 1, 'MarvellCareers', 'Marvell'),
+  wd('gartner', 5, 'EXT', 'Gartner'),
+  wd('ameriprise', 5, 'Ameriprise', 'Ameriprise'),
+  wd('synechron', 1, 'SynechronCareers', 'Synechron'),
+  wd('relx', 3, 'relx', 'RELX'),
+  wd('nab', 3, 'nab_careers', 'NAB'),
+  wd('pg', 5, '1000', 'P&G'),
+  wd('carrier', 5, 'jobs', 'Carrier'),
+  wd('crowdstrike', 5, 'crowdstrikecareers', 'CrowdStrike'),
+  wd('motorolasolutions', 5, 'Careers', 'Motorola Solutions'),
+  wd('sec', 3, 'Samsung_Careers', 'Samsung'),
+  wd('thomsonreuters', 5, 'External_Career_Site', 'Thomson Reuters'),
+  wd('broadridge', 5, 'Careers', 'Broadridge'),
+  wd('athenahealth', 1, 'External', 'athenahealth'),
+  wd('silabs', 1, 'SiliconlabsCareers', 'Silicon Labs'),
+  wd('sabre', 1, 'SabreJobs', 'Sabre'),
+  wd('rbs', 3, 'RBS', 'NatWest Group'),
+  wd('workday', 5, 'Workday', 'Workday'),
+  wd('trimble', 1, 'TrimbleCareers', 'Trimble'),
+  wd('equinix', 1, 'External', 'Equinix'),
+  wd('ciena', 5, 'Careers', 'Ciena'),
+  wd('fmr', 1, 'FidelityCareers', 'Fidelity'),
+  wd('redhat', 5, 'jobs', 'Red Hat'),
+  wd('boeing', 1, 'EXTERNAL_CAREERS', 'Boeing'),
+  wd('accenture', 103, 'AccentureCareers', 'Accenture'),
+  wd('barclays', 3, 'External_Career_Site_Barclays', 'Barclays'),
+  wd('blackrock', 1, 'BlackRock_Professional', 'BlackRock'),
+  wd('gehc', 5, 'GEHC_ExternalSite', 'GE HealthCare'),
+  wd('hpe', 5, 'Jobsathpe', 'HPE'),
+  wd('nike', 1, 'nke', 'Nike'),
+  wd('expedia', 108, 'search', 'Expedia Group'),
+  wd('pwc', 3, 'Global_Experienced_Careers', 'PwC'),
+  wd('lowes', 5, 'LWS_External_CS', 'Lowe\'s India'),
+  wd('fiserv', 5, 'EXT', 'Fiserv'),
+  wd('fis', 5, 'SearchJobs', 'FIS'),
+  wd('maersk', 3, 'Maersk_Careers', 'Maersk'),
+  wd('astrazeneca', 3, 'Careers', 'AstraZeneca'),
+  wd('warnerbros', 5, 'global', 'Warner Bros. Discovery'),
+  wd('invesco', 1, 'IVZ', 'Invesco'),
+  wd('ptc', 1, 'PTC', 'PTC'),
+  wd('gevernova', 5, 'Vernova_ExternalSite', 'GE Vernova'),
+  wd('geaerospace', 5, 'GE_ExternalSite', 'GE Aerospace'),
+  wd('finastra', 3, 'FINC', 'Finastra'),
+  wd('clarivate', 3, 'Clarivate_Careers', 'Clarivate'),
+  wd('trellix', 1, 'EnterpriseCareers', 'Trellix'),
+  oracle('ti', 'edbz.fa.us2.oraclecloud.com', 'CX', 'Texas Instruments'),
+  oracle('honeywell', 'ibqbjb.fa.ocs.oraclecloud.com', 'Honeywell', 'Honeywell'),
+  oracle('kpmg', 'ejgk.fa.em2.oraclecloud.com', 'CX_1', 'KPMG Global Services'),
+  oracle('goldman', 'hdpc.fa.us2.oraclecloud.com', 'LateralHiring', 'Goldman Sachs'),
+  oracle('vertiv', 'egup.fa.us2.oraclecloud.com', 'CX_1', 'Vertiv'),
+  oracle('emerson', 'hdjq.fa.us2.oraclecloud.com', 'CX_1', 'Emerson'),
+  oracle('dtcc', 'ebxr.fa.us2.oraclecloud.com', 'CX_1', 'DTCC'),
+  oracle('akamai', 'fa-extu-saasfaprod1.fa.ocs.oraclecloud.com', 'CX_1', 'Akamai'),
+  eightfold('microsoft', 'apply.careers.microsoft.com', 'microsoft.com', 'Microsoft'),
+  eightfold('qualcomm', 'careers.qualcomm.com', 'qualcomm.com', 'Qualcomm'),
+  eightfold('eaton', 'eaton.eightfold.ai', 'eaton.com', 'Eaton'),
+  eightfold('amdocs', 'jobs.amdocs.com', 'amdocs.com', 'Amdocs'),
+  eightfold('infineon', 'jobs.infineon.com', 'infineon.com', 'Infineon'),
+  eightfold('micron', 'careers.micron.com', 'micron.com', 'Micron'),
+  eightfold('ericsson', 'jobs.ericsson.com', 'ericsson.com', 'Ericsson'),
+  eightfold('dolby', 'jobs.dolby.com', 'dolby.com', 'Dolby'),
+  eightfold('lam', 'careers.lamresearch.com', 'lamresearch.com', 'Lam Research'),
+  eightfold('vodafone', 'vodafone.eightfold.ai', 'vodafone.com', 'Vodafone'),
+  board('smartrecruiters', 'Swiggy', 'Swiggy'),
+  board('smartrecruiters', 'LinkedIn3', 'LinkedIn'),
+  board('smartrecruiters', 'Nagarro1', 'Nagarro'),
+  board('smartrecruiters', 'Experian', 'Experian'),
+  board('smartrecruiters', 'Sutherland', 'Sutherland'),
+  board('smartrecruiters', 'Wabtec', 'Wabtec'),
+  board('smartrecruiters', 'Intuitive', 'Intuitive'),
+  board('smartrecruiters', 'AbbVie', 'AbbVie'),
+  board('smartrecruiters', 'Version1', 'Version 1'),
+  board('smartrecruiters', 'Endava', 'Endava'),
+  board('smartrecruiters', 'Ubisoft2', 'Ubisoft'),
+  board('smartrecruiters', 'HitachiSolutions', 'Hitachi Solutions'),
+  board('smartrecruiters', 'Continental', 'Continental'),
+  board('greenhouse', 'cloudsek', 'CloudSEK'),
+  board('greenhouse', 'sambanovasystems', 'SambaNova'),
+  board('greenhouse', 'squarepointcapital', 'Squarepoint Capital'),
+  board('greenhouse', 'arcesiumllc', 'Arcesium'),
+  board('greenhouse', 'towerresearchcapital', 'Tower Research Capital'),
+  board('greenhouse', 'worldquant', 'WorldQuant'),
+  board('greenhouse', 'imc', 'IMC Trading'),
+  board('greenhouse', 'optiverus', 'Optiver'),
+  board('greenhouse', 'gravitonresearchcapital', 'Graviton Research Capital'),
+  board('greenhouse', 'alphagrepsecurities', 'AlphaGrep'),
+  board('greenhouse', 'quberesearchandtechnologies', 'Qube Research & Technologies'),
+  board('greenhouse', 'jumptrading', 'Jump Trading'),
+  board('greenhouse', 'gleanwork', 'Glean'),
+  board('greenhouse', 'glance', 'Glance'),
+  board('greenhouse', 'harnessinc', 'Harness'),
+  board('greenhouse', 'netskope', 'Netskope'),
+  board('greenhouse', 'roblox', 'Roblox'),
+  board('greenhouse', 'samsara', 'Samsara'),
+  board('greenhouse', 'sumologic', 'Sumo Logic'),
+  board('greenhouse', 'celonis', 'Celonis'),
+  board('greenhouse', 'gomotive', 'Motive'),
+  board('greenhouse', 'turing', 'Turing'),
+  board('greenhouse', 'yugabyte', 'Yugabyte'),
+  board('greenhouse', 'zuora', 'Zuora'),
+  board('greenhouse', '6sense', '6sense'),
+  board('greenhouse', 'scopely', 'Scopely'),
+  board('greenhouse', 'flexport', 'Flexport'),
+  board('greenhouse', 'project44', 'project44'),
+  board('greenhouse', 'fourkites', 'FourKites'),
+  board('ashby', 'lyzr', 'Lyzr'),
+  board('ashby', 'signoz', 'SigNoz'),
+  board('ashby', 'plane', 'Plane'),
+  board('ashby', 'ema', 'Ema'),
+  board('ashby', 'coderabbit', 'CodeRabbit'),
+  board('ashby', 'clueso', 'Clueso'),
+  board('lever', 'gohighlevel', 'HighLevel'),
+  board('lever', 'jumpcloud', 'JumpCloud'),
+  board('lever', 'nium', 'Nium'),
+  board('lever', 'veeva', 'Veeva'),
+  board('lever', 'netomi', 'Netomi'),
+  board('lever', 'crypto', 'Crypto.com'),
+  board('workable', 'richpanel-1', 'Richpanel'),
+  board('workable', 'rapyuta-robotics', 'Rapyuta Robotics'),
+  board('workable', 'tiger-analytics', 'Tiger Analytics'),
+  { id: 'india-offcampus', name: 'Off-campus drives (blogs)', type: 'offcampus', tier: 2, config: { category: 'India Freshers', timeoutMs: 45000, pollIntervalMinutes: 180 } },
 ];
 
 const LARGE_BOARD_IDS = new Set([
@@ -258,6 +415,10 @@ export function seedDefaultSources(db) {
     'ashby-cursor',
     // Dec 2026: public API removed and the whole site put behind a Cloudflare challenge (now in the manual list)
     'india-instahyre',
+    // Merged into sr-bosch, which now asks for all India openings
+    'sr-bosch-india',
+    // Dec 2026: board removed (404) / portal closed
+    'gh-coursera', 'freshteam-haptik',
   ];
   const placeholders = deadIds.map(() => '?').join(',');
   // One transaction: hundreds of separate autocommits are slow, especially on Windows
@@ -303,6 +464,7 @@ export const ADAPTER_MAP = {
   pinpoint: scrapePinpoint,
   workday: scrapeWorkday,
   oracle_hcm: scrapeOracleHcm,
+  eightfold: scrapeEightfold,
   personio: scrapePersonio,
   teamtailor: scrapeTeamtailor,
   remotive: scrapeRemotive,
@@ -324,6 +486,7 @@ export const ADAPTER_MAP = {
   apple: scrapeAppleCareers,
   internshala: scrapeInternshala,
   unstop: scrapeUnstop,
+  offcampus: scrapeOffcampus,
   email_import: scrapeEmailAlerts,
   cutshort: scrapeCutshort,
   linkedin_guest: scrapeLinkedInGuest,
@@ -378,7 +541,7 @@ export async function scrapeSingleSource(db, sourceRow, runId = 'manual') {
     const jobs = await adapter(source);
     const validJobs = Array.isArray(jobs) ? jobs.filter((j) => j && j.title && j.apply_url) : [];
     resolveOffsiteAtsUrls(validJobs);
-    const { newCount, updatedCount, newIds } = upsertJobsBatch(db, validJobs, source.id);
+    const { newCount, updatedCount, newIds } = upsertJobsBatch(db, validJobs, source.id, { fullSnapshot: jobs?.fullSnapshot === true });
     scanJobsForAtsCandidates(db, validJobs, source.id);
     const finishedAt = new Date().toISOString();
     const durationMs = Date.now() - t0;

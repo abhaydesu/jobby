@@ -6,30 +6,46 @@ It continuously pulls jobs, throws away what you can't apply to, ranks the rest,
 
 ## Where jobs come from
 
-Ranked by how many India-reachable fresher roles each actually produces (measured on real data, Nov 2026):
+Ranked by how many reachable intern and fresher roles each produced in a full scan on 24 December 2026:
 
-1. **Indian boards** — Internshala (internship + fresher job category pages, with stipend/CTC), Unstop (public search API: campus and fresher roles with application deadlines), LinkedIn guest search (fresher/SDE-1 keywords, Bengaluru, India and two rotating cities, last 24h, rate-capped), Cutshort (sitemap + JSON-LD job pages). These produce the large majority of relevant roles.
-2. **Direct ATS APIs** — Greenhouse, Ashby, Lever, SmartRecruiters, Workday, Oracle HCM, Rippling, etc. for ~240 companies, including India-heavy boards (Razorpay, Groww, Meesho, Paytm, CRED, Hevo, Tekion, Sigmoid, MindTickle, FamPay…). Fresh and authoritative, but most global companies hire few freshers in India.
-3. **Startup feeds** — ycombinator.com/jobs (incl. company pages with founders' LinkedIn) and the full monthly HN "Who is hiring" thread (with hiring emails). These power the **Startups** tab.
-4. **Remote boards** — RemoteOK, Himalayas, Jobicy, WWR, Remotive, Simplify lists. Only the remote-worldwide/APAC/India rows survive the filter.
-5. **Manual inputs** — paste a career-page URL (ATS fingerprint / JSON-LD), connect your inbox so job-alert emails import themselves (Scrapers tab, read-only IMAP with an app password — the practical way to get Naukri/Wellfound/Instahyre roles in) or import `.eml`/mbox files by hand, or save from any page with the browser extension.
+1. **Indian boards**: Internshala, Unstop (campus and fresher roles with deadlines), LinkedIn guest search (fresher keywords, Bengaluru, India and two rotating cities, rate-capped), Cutshort.
+2. **Company hiring systems**: about 310 built-in boards. Indian companies on Greenhouse, Ashby, Lever, Keka, Zoho Recruit and Freshteam; multinationals with India offices on Workday, Oracle, SmartRecruiters and Eightfold. For the multinationals Jobby asks the site for India only and opens full details only for titles a fresher could hold.
+3. **Off-campus drives**: headlines from four public RSS feeds, linked to the original post.
+4. **Startups**: ycombinator.com/jobs with founders' LinkedIn, and the whole monthly HN "Who is hiring" thread with hiring emails.
+5. **Remote boards**: RemoteOK, Himalayas, Jobicy, WWR, Remotive, Simplify lists. Only roles open to India survive.
+6. **Programs**: fellowships, research internships and contests from [India-Tech-Internships](https://github.com/iitian-vibes/India-Tech-Internships) (CC BY 4.0).
+7. **Your own finds**: paste a careers page, connect an inbox so job-alert emails import themselves (read-only, app password), add a job by hand, or use the browser extension.
 
-Auto-discovery mines ATS links out of India-reachable postings and only promotes a board if it lists at least one role you could apply to.
+Company boards with only experienced India roles are read every 4 hours, those with nothing in India once a day, and failing ones back off. For the multinationals, unchanged postings aren't downloaded again.
 
-## What it does with them
+## The pages
 
-- **Internshala separated by default** — Internshala listings live in their own dedicated **Internshala** tab (and are excluded from the main Feed, Fresh Drops, and desktop alerts by default) so direct ATS and startup openings aren't drowned out; you can still re-include Internshala in the Feed via the Source picker anytime.
-- **Direct Careers (ATS) & freshness hygiene** — 1-click filter for official company career pages (`Direct ATS`), `Fresh (≤20d)` filter, and `20d+ · Verify` aging badges to avoid ghost listings.
-- **Specializations & Indian City Hubs** — live-counted specialization pills (Full-Stack, Backend, Frontend, AI/ML, Data, DevOps, Mobile, QA, Embedded, Product) and city-level filtering (Bengaluru, Hyderabad, Pune, Mumbai, Delhi NCR, Chennai, etc.).
-- **Location eligibility** — every job gets a tier: `bangalore`, `india`, `remote` (open to India), `remote_restricted` ("Remote – US"), `abroad`, `unknown`. The feed shows only the reachable ones by default; "Abroad" is one click away.
-- **Seniority & role filtering** — intern/junior and tech roles by default; parses "0–1 years", "SDE 1", "fresher", batch/CGPA eligibility.
-- **Ranking & Resume ATS check** — explainable 100-point match (`Strong Fit` / `Good Fit` / `Stretch`) plus JD keyword coverage % and 1-click copy of missing keywords.
-- **Only real pay** — salary/stipend is shown only when the posting states it (`₹X–Y LPA` for Indian full-time roles with estimated take-home tooltip, `₹Xk/mo` for internships). No synthetic estimates.
-- **Outreach & Prep kit** — every job drawer includes a Job/Req ID copy button, LinkedIn People referral/recruiter/founder finder links for that company, personalized Cold Email / Referral DM / Follow-Up drafts (`mailto:` ready), and a role-specific interview prep checklist.
-- **Fresh Drops** — newest discoveries first; applying in the first few days matters.
-- **Startups** — YC / HN roles regardless of listed location (India first), filterable by YC vs HN and direct contact/email, with CSV export.
-- **"+ Maybe"** — roles that never state an experience level are kept as `unknown` instead of assumed mid-level; one click adds them to the feed.
-- **Tracking & Pipeline** — save / applied / interview / dismissed with notes, 5+ day follow-up reminders, company blocking, and CSV export.
+- **Today**: interviews, due follow-ups, closing deadlines, the best new roles since your last visit, and your weekly goal.
+- **Jobs / Startups / Internshala**: list beside the full posting. Filters live in the address, so any view can be bookmarked or saved with a "new since you looked" count. `J` `K` move, `S` saves, `X` hides, `A` opens the posting, `M` marks applied, `Z` undoes, `Ctrl/⌘ K` searches everything, `?` lists the rest.
+- **Each job**: a fit score with its breakdown, your skills and the eligibility lines highlighted in the text, deadline, warnings (asks for money, service bond, unpaid, WhatsApp-only, reposted, may be closed), people to ask, message drafts, and your notes, stage, interview time and history.
+- **Applications**: drag between Saved, Applied, Screening, Interview, Offer and Closed. Applying sets a follow-up reminder a week out. Exports to a calendar file and CSV.
+- **Programs**: everything with a fixed deadline that isn't an ordinary job.
+- **Sources**: what each site yields, how often it's read, what is failing, and the sites worth opening by hand.
+- **Profile**: paste your resume to fill in skills, CGPA, graduation year and contact details. They drive matching, the message drafts and form autofill.
+
+## What gets through
+
+- **Location**: every job is `bangalore`, `india`, `remote` (open to India), `remote_restricted`, `abroad` or `unknown`. Only the first three show by default. Experienced roles abroad aren't stored at all.
+- **Level and role**: intern and fresher tech roles by default. Reads "0-1 yrs", "SDE 1", batch years, CGPA cut-offs and PhD/MBA-only titles. Roles that state no level are one filter away.
+- **Pay**: shown only when the posting states it.
+- **Order**: "Best for you" blends fit, city and freshness; "Fit score only" is also there.
+
+## Browser extension
+
+In Chrome open `chrome://extensions`, turn on Developer mode, choose "Load unpacked" and pick the `extension` folder.
+
+- **Fill this form** fills empty fields from your profile and saved answers. It never submits, never overwrites, and leaves gender, caste, salary, ID and password fields to you.
+- **Save this job / I applied** adds whatever posting is open to Applications.
+- **Capture every job on this page** works on LinkedIn, Naukri, Wellfound, Instahyre and Cutshort lists.
+
+## Privacy
+
+Everything stays in `data/jobby.db` on this computer. The interface loads nothing from other sites, and the server refuses requests that come from other websites.
 
 ## Quick Start
 
@@ -41,6 +57,6 @@ npm run scrape       # one-shot scrape of all enabled sources
 npm test
 ```
 
-On first start after an upgrade, stored jobs are re-classified once (≈30 s on a 35k-job DB).
+The first start after an upgrade re-classifies stored jobs once. Going to the December 2026 version it also removes untouched experienced roles abroad and compacts the database, which took about a minute on a 650 MB copy. Anything you saved, applied to or wrote notes on is kept.
 
 See [docs/SCRAPING_RESEARCH.md](docs/SCRAPING_RESEARCH.md) for the research behind the source mix.

@@ -2,29 +2,20 @@
 <html lang="en">
 <head>
   <meta charset="UTF-8" />
-  <title>Jobby Extension Settings</title>
-  <style>
-    body { max-width: 440px; margin: 20px auto; padding: 16px; background: #09090b; color: #f4f4f5; font-family: system-ui, -apple-system, sans-serif; font-size: 13px; }
-    label { display: block; margin: 12px 0 4px; color: #a1a1aa; font-size: 12px; }
-    input { width: 100%; box-sizing: border-box; padding: 8px 10px; border-radius: 8px; border: 1px solid #27272a; background: #18181b; color: #fff; font-size: 13px; }
-    .row { display: flex; gap: 8px; margin-top: 14px; }
-    button { padding: 8px 14px; border: 0; border-radius: 8px; cursor: pointer; font-weight: 600; font-size: 13px; }
-    .primary { background: #2563eb; color: #fff; }
-    .secondary { background: #27272a; color: #f4f4f5; }
-    .msg { margin-top: 10px; font-size: 12px; color: #60a5fa; }
+  <title>Jobby settings</title>
+  <style>:root{color-scheme:light dark;--bg:light-dark(#fff,#161b18);--ink:light-dark(#141c17,#e9eeea);--ink3:light-dark(#5f6b63,#93a097);--line:light-dark(#b9c2bb,#48534c);--accent:light-dark(#0a6b4b,#46c48c);--on:light-dark(#fff,#062014);--soft:light-dark(#dff0e7,#17382a);--bad:light-dark(#a92d1b,#ff9d8a)}*{box-sizing:border-box}body{background:var(--bg);color:var(--ink);font:14px/1.5 system-ui,-apple-system,"Segoe UI",sans-serif;margin:0;padding:16px}h1{font-size:16px;margin:0 0 12px}button{font:inherit;font-weight:550;min-height:36px;padding:7px 13px;border:1px solid var(--line);border-radius:8px;background:none;color:inherit;cursor:pointer}button.primary{background:var(--accent);border-color:var(--accent);color:var(--on)}button:disabled{opacity:.6}:focus-visible{outline:2px solid var(--accent);outline-offset:2px}.muted{color:var(--ink3);font-size:13px;margin:6px 0 0}.bad{color:var(--bad)}
+    body { max-width: 440px; }
+    label { display: grid; gap: 5px; margin-bottom: 14px; font-weight: 550; font-size: 13px; }
+    input { font: inherit; font-weight: 400; padding: 8px 10px; border: 1px solid var(--line); border-radius: 8px; background: transparent; color: inherit; }
+    .row { display: flex; gap: 8px; }
   </style>
 </head>
 <body>
-  <h2>Jobby Capture Settings</h2>
-  <label for="server-url">Local Server URL</label>
-  <input type="text" id="server-url" placeholder="http://127.0.0.1:3456" />
-  <label for="ingest-token">Shared Ingest Token (X-Jobby-Token)</label>
-  <input type="password" id="ingest-token" placeholder="Paste or sync from local Jobby" />
-  <div class="row">
-    <button class="secondary" id="btn-sync">Sync from Local Jobby</button>
-    <button class="primary" id="btn-save">Save Settings</button>
-  </div>
-  <div class="msg" id="save-msg"></div>
+  <h1>Jobby settings</h1>
+  <label>Jobby address<input type="text" id="server-url" placeholder="http://127.0.0.1:3456" /></label>
+  <label>Capture token<input type="password" id="ingest-token" placeholder="Fetched from Jobby when needed" /></label>
+  <div class="row"><button class="primary" id="btn-save">Save</button><button id="btn-sync">Fetch token from Jobby</button></div>
+  <p class="muted" id="save-msg" role="status"></p>
   <script src="options.js"></script>
 </body>
 </html>

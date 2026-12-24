@@ -15,7 +15,7 @@ document.getElementById('btn-sync').addEventListener('click', async () => {
     if (!res.ok || !data.ingestToken) throw new Error(data.error || 'Could not retrieve token');
     document.getElementById('ingest-token').value = data.ingestToken;
     await chrome.storage.local.set({ serverUrl: url, ingestToken: data.ingestToken });
-    msg.textContent = 'Synced shared token from local Jobby server.';
+    msg.textContent = 'Token fetched.';
   } catch (err) {
     msg.textContent = err.message;
   }
@@ -25,7 +25,7 @@ document.getElementById('btn-save').addEventListener('click', async () => {
   const serverUrl = (document.getElementById('server-url').value || DEFAULT_SERVER).replace(/\/$/, '');
   const ingestToken = document.getElementById('ingest-token').value.trim();
   await chrome.storage.local.set({ serverUrl, ingestToken });
-  document.getElementById('save-msg').textContent = 'Settings saved.';
+  document.getElementById('save-msg').textContent = 'Saved.';
 });
 
 loadOptions();

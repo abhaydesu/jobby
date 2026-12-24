@@ -1507,7 +1507,7 @@ test('Check manually: curated sites + failing sources + unreadable discovered po
 
   let items = listManualChecks(db);
   const ids = items.map((i) => i.id);
-  assert.ok(ids.includes('naukri') && ids.includes('microsoft') && ids.includes('xai'));
+  assert.ok(ids.includes('naukri') && ids.includes('flipkart') && ids.includes('xai'));
   const broken = items.find((i) => i.id === 'source:keka-broken');
   assert.equal(broken.url, 'https://brokenco.keka.com/careers/');
   assert.equal(broken.group, 'broken');

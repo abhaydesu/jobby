@@ -1,9 +1,13 @@
 {
   "manifest_version": 3,
-  "name": "Jobby Capture Companion",
-  "version": "1.0.0",
-  "description": "Capture intern and new-grad job listings from LinkedIn, Wellfound, Naukri, Instahyre, and Cutshort directly into Jobby.",
-  "permissions": ["activeTab", "storage"],
+  "name": "Jobby companion",
+  "version": "1.1.0",
+  "description": "Fill application forms from your Jobby profile, track the posting you are looking at, and capture job lists from LinkedIn, Wellfound, Naukri, Instahyre and Cutshort.",
+  "permissions": [
+    "activeTab",
+    "scripting",
+    "storage"
+  ],
   "host_permissions": [
     "http://127.0.0.1:3456/*",
     "http://localhost:3456/*",
@@ -11,7 +15,10 @@
     "https://wellfound.com/*",
     "https://www.naukri.com/*",
     "https://www.instahyre.com/*",
-    "https://cutshort.io/*"
+    "https://cutshort.io/*",
+    "https://*.greenhouse.io/*",
+    "https://jobs.lever.co/*",
+    "https://jobs.ashbyhq.com/*"
   ],
   "action": {
     "default_popup": "popup.html"
@@ -30,7 +37,9 @@
         "https://www.instahyre.com/*",
         "https://cutshort.io/*"
       ],
-      "js": ["content.js"],
+      "js": [
+        "content.js"
+      ],
       "run_at": "document_idle"
     }
   ]

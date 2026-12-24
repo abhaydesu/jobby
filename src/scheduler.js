@@ -4,6 +4,21 @@ import { getSetting, setSetting, maybePruneDatabase, getAlertableJobs } from './
 import { scrapeSingleSource, runConcurrentPool, ADAPTER_MAP } from './scrapers/index.js';
 import { scanJobsForAtsCandidates, verifyPendingCandidates } from './scrapers/autodiscover.js';
 
+/**
+ * How often a source is worth asking. Most boards list nothing an Indian fresher can apply to for months at a
+ * time, so they get one look a day, while boards that do have such roles keep their normal pace.
+ * Failing sources back off instead of being hammered every tick.
+ */
+export function effectiveIntervalMins(source, defaultMins = 30) {
+  const base = Number(source.scrape_interval_mins || defaultMins);
+  const streak = Number(source.error_streak || 0);
+  if (streak > 0) return Math.min(1440, base * 2 ** Math.min(streak, 6));
+  if (source.tier !== 1 || source.yield_early === null || source.yield_early === undefined) return base; // not measured yet
+  if (source.yield_early > 0) return base;
+  if (source.yield_reachable > 0) return Math.max(base, 240);
+  return Math.max(base, 1440);
+}
+
 export class ScrapeScheduler extends EventEmitter {
   constructor(db) {
     super();
@@ -57,14 +72,16 @@ export class ScrapeScheduler extends EventEmitter {
 
   getDueSources() {
     const { intervalMins } = this.getConfig();
-    const sources = this.db.prepare('SELECT * FROM sources WHERE enabled = 1').all();
+    const sources = this.db
+      .prepare('SELECT s.*, COALESCE(h.error_streak, 0) AS error_streak FROM sources s LEFT JOIN source_health h ON h.source_id = s.id WHERE s.enabled = 1')
+      .all();
     const now = Date.now();
     return sources.filter((s) => {
       if (!ADAPTER_MAP[s.type]) return false; // browser-extension sources are pushed to, never scraped
       if (!s.last_scraped_at) return true;
       const last = new Date(s.last_scraped_at).getTime();
       if (!Number.isFinite(last)) return true;
-      const mins = Number(s.scrape_interval_mins || intervalMins);
+      const mins = effectiveIntervalMins(s, intervalMins);
       return now - last >= mins * 60 * 1000;
     });
   }
@@ -123,7 +140,7 @@ export class ScrapeScheduler extends EventEmitter {
     this.emit('event', { type: 'scrape:start', data: { ...this.currentRun } });
 
     try {
-      const results = await runConcurrentPool(targets, 6, async (sourceRow) => {
+      const results = await runConcurrentPool(targets, 8, async (sourceRow) => {
         this.currentRun.currentSources.push(sourceRow.name);
         this.emit('event', {
           type: 'scrape:source_start',

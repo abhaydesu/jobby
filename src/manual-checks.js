@@ -5,9 +5,9 @@
 
 const CURATED = [
   // Job boards & curated discovery tools
-  { id: 'naukri', group: 'boards', name: 'Naukri', url: 'https://www.naukri.com/fresher-jobs', why: 'Private API. Turn on its job alerts and Jobby can sync the emails (Scrapers tab).' },
+  { id: 'naukri', group: 'boards', name: 'Naukri', url: 'https://www.naukri.com/fresher-jobs', why: 'Private API. Turn on its job alerts and Jobby can sync the emails (Sources page).' },
   { id: 'wellfound', group: 'boards', name: 'Wellfound', url: 'https://wellfound.com/role/l/software-engineer/india', why: 'Bot-protected, no API. Startup roles; alert emails can be imported.' },
-  { id: 'instahyre', group: 'boards', name: 'Instahyre', url: 'https://www.instahyre.com/search-jobs/', why: 'Closed its public API in Dec 2026. Its alert emails can be synced (Scrapers tab).' },
+  { id: 'instahyre', group: 'boards', name: 'Instahyre', url: 'https://www.instahyre.com/search-jobs/', why: 'Closed its public API in Dec 2026. Its alert emails can be synced (Sources page).' },
   { id: 'rozgar', group: 'boards', name: 'Rozgar Jobs (BLR Freshers)', url: 'https://www.rozgarjobs.in/jobs/india/fresher-level/bengaluru', why: 'Daily-checked ≤20d Indian fresher roles straight from company career pages.' },
   { id: 'carrerlift', group: 'boards', name: 'Carrerlift', url: 'https://www.carrerlift.in/jobs', why: 'Curated Indian internships, research roles, and entry-level openings.' },
   { id: 'hiredmail', group: 'boards', name: 'Hiredmail (YC Emails)', url: 'https://gethiredmail.xyz/yc', why: 'Directory of verified YC hiring emails and team X handles for direct outreach.' },
@@ -17,9 +17,7 @@ const CURATED = [
   { id: 'hirist', group: 'boards', name: 'Hirist', url: 'https://www.hirist.tech/', why: 'Captcha-protected API; mostly 1+ yrs roles, a few fresher ones.' },
 
   // Companies
-  { id: 'microsoft', group: 'companies', name: 'Microsoft India', url: 'https://apply.careers.microsoft.com/careers?location=India', why: 'Eightfold portal; job API needs a session token.' },
   { id: 'flipkart', group: 'companies', name: 'Flipkart', url: 'https://www.flipkartcareers.com/', why: 'TurboHire portal; job list is token-gated.' },
-  { id: 'swiggy', group: 'companies', name: 'Swiggy', url: 'https://careers.swiggy.in/', why: 'Custom careers app, no supported ATS.' },
   { id: 'zepto', group: 'companies', name: 'Zepto', url: 'https://www.zepto.com/careers', why: 'Bot challenge on the careers page.' },
   { id: 'phonepe', group: 'companies', name: 'PhonePe', url: 'https://www.phonepe.com/careers/', why: 'Custom careers site, no supported ATS.' },
   { id: 'eternal', group: 'companies', name: 'Zomato / Blinkit (Eternal)', url: 'https://www.eternal.com/careers/', why: 'Custom careers site, no supported ATS.' },
@@ -32,7 +30,6 @@ const CURATED = [
   { id: 'nykaa', group: 'companies', name: 'Nykaa', url: 'https://careers.nykaa.com/', why: 'Custom careers site, no supported ATS.' },
   { id: 'urbancompany', group: 'companies', name: 'Urban Company', url: 'https://careers.urbancompany.com/', why: 'Custom careers app, no supported ATS.' },
   { id: 'sharechat', group: 'companies', name: 'ShareChat', url: 'https://sharechat.com/careers', why: 'Custom careers site, no supported ATS.' },
-  { id: 'inmobi', group: 'companies', name: 'InMobi', url: 'https://www.inmobi.com/company/careers', why: 'Custom careers site, no supported ATS.' },
   { id: 'lenskart', group: 'companies', name: 'Lenskart', url: 'https://ainterviews.com/job_board/lenskart_ho/', why: 'Hosted on an unsupported job board.' },
   { id: 'infoedge', group: 'companies', name: 'Info Edge (Naukri, 99acres)', url: 'https://careers.infoedge.com/', why: 'Careers site blocks automated requests (403).' },
   { id: 'delhivery', group: 'companies', name: 'Delhivery', url: 'https://www.delhivery.com/careers', why: 'Custom careers site, no supported ATS.' },
@@ -56,6 +53,7 @@ export function sourceCareersUrl(type, cfg = {}) {
     case 'recruitee': return s && `https://${s}.recruitee.com/`;
     case 'workday': return cfg.tenant && `https://${cfg.tenant}.wd${cfg.wdNum}.myworkdayjobs.com/${cfg.site}`;
     case 'oracle_hcm': return cfg.host && `https://${cfg.host}/hcmUI/CandidateExperience/en/sites/${cfg.site}`;
+    case 'eightfold': return cfg.host && `https://${cfg.host}/careers?location=India`;
     case 'keka': return s && `https://${s}.keka.com/careers/`;
     case 'zohorecruit': return cfg.host && `https://${cfg.host}/jobs/Careers`;
     case 'freshteam': return s && `https://${s}.freshteam.com/jobs`;
@@ -120,7 +118,7 @@ export function listManualChecks(db, { includeHidden = false } = {}) {
       group: 'broken',
       name: c.name || c.board_token,
       url: UNREADABLE_ATS[c.type](c.board_token),
-      why: `Found on ${c.type === 'darwinbox' ? 'Darwinbox' : 'Eightfold'}, which Jobby can't read.`,
+      why: `Found on ${c.type === 'darwinbox' ? "Darwinbox, which Jobby can't read" : "Eightfold, which has to be added by hand"}.`,
       auto: true,
     });
   }
@@ -128,7 +126,10 @@ export function listManualChecks(db, { includeHidden = false } = {}) {
   return items
     .map((it) => {
       const st = state.get(it.id);
-      return { ...it, checkedAt: st?.checked_at || null, hidden: Boolean(st?.hidden) };
+      const checkedAt = st?.checked_at || null;
+      // Boards move daily; a company page is worth a look about once a week
+      const everyDays = it.group === 'boards' ? 3 : 7;
+      return { ...it, checkedAt, everyDays, due: !checkedAt || Date.now() - Date.parse(checkedAt) > everyDays * 864e5, hidden: Boolean(st?.hidden) };
     })
     .filter((it) => includeHidden || !it.hidden);
 }
